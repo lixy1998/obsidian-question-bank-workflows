@@ -1165,6 +1165,49 @@ class TestReadmeTree(unittest.TestCase):
         self.assertTrue(top[-1].startswith("└──"), "末位顶层条目应为 └──：%s" % top[-1][:24])
 
 
+class TestWorkflow发布门禁(unittest.TestCase):
+    """skillhub-publish.yml 的版本门禁与兜底（防回归）。
+
+    背景：workflow 的触发条件是「技能本体文件（references/scripts/…）变动」，
+    而 SkillHub 的 version 是全局唯一的。2026-12-04 曾因只改 references/scripts、
+    未递增 version，push 后重复发布同一版本，报 `slug 冲突: 版本 1.47.1 已存在`
+    导致整条 CI 变红（run 47248863047）。
+
+    故本文件必须满足：
+    - 按 SKILL.md 的 version 判定是否发布，未变更时跳过（job 记成功）；
+    - checkout 取到上一个提交（fetch-depth: 2），否则无从比对；
+    - 发布步骤受门禁 if 守卫，且手动 workflow_dispatch 可强制发布（用于补发）；
+    - 正式发布若仍撞「已存在」，降级为 warning 而非 exit 1。
+    """
+
+    WF = SKILL / ".github" / "workflows" / "skillhub-publish.yml"
+
+    def setUp(self):
+        if not self.WF.exists():
+            self.skipTest("无 .github/workflows（本机技能目录等非发布仓场景）")
+        self.text = self.WF.read_text(encoding="utf-8")
+
+    def test_有版本门禁步骤(self):
+        self.assertIn("Detect version change", self.text, "缺少版本门禁步骤")
+        self.assertIn("should_publish", self.text, "门禁未输出 should_publish")
+        self.assertIn("HEAD~1:SKILL.md", self.text, "门禁未与上一提交的 SKILL.md 比对")
+
+    def test_checkout取两个提交(self):
+        self.assertIn("fetch-depth: 2", self.text,
+                      "checkout 需 fetch-depth: 2，否则取不到 HEAD~1 的 SKILL.md")
+
+    def test_发布受门禁守卫且可手动强制(self):
+        m = re.search(r"      - name: Publish\n(.*?)(?=\n      - name:|\Z)", self.text, re.S)
+        self.assertIsNotNone(m, "找不到 Publish 步骤")
+        body = m.group(1)
+        self.assertIn("should_publish", body, "Publish 未被门禁 if 守卫")
+        self.assertIn("workflow_dispatch", body, "手动触发应能绕过门禁强制发布")
+
+    def test_版本已存在降级为告警(self):
+        self.assertIn("已存在", self.text, "缺少「版本已存在」的识别")
+        self.assertIn("::warning::", self.text, "撞版本时应降级为 warning 而非报红")
+
+
 class Test录入与整治辅助(TempVaultMixin, unittest.TestCase):
     """import_from_md.py（源 md → 录入 JSON）与 edit_fields.py（字段批量整治）。
 

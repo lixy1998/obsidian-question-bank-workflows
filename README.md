@@ -35,6 +35,9 @@ Obsidian历史题库搭建与组卷/          # 仓库工作区：D:\WorkDaily-�
 ├── LOCAL-PATCH-2026-09.md        # 变更记录历史归档（2026-09 共 35 条）
 ├── LICENSE                       # CC BY-NC-SA 4.0
 ├── .gitignore                    # 忽略 __pycache__ / *.bak-* / 测试临时目录 / skill_config.json
+├── .github/                      # CI：push 触及技能本体即自动发布到 SkillHub
+│   └── workflows/
+│       └── skillhub-publish.yml  # 发布流水线（版本门禁：version 未变则跳过，变了才 publish）
 ├── scripts/                      # 可执行脚本（扁平：每个 .py 都是可逐条调用的入口）
 │   ├── qb_schema.py              # 公共模块：词表（课名+单元层级）+ 路径规则 + 校验 + 权威序
 │   ├── qb_bootstrap.py           # 启动引导：依赖预检 / 管道 UTF-8 / vault 定位
