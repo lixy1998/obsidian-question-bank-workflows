@@ -2,6 +2,8 @@ name: Publish to SkillHub
 
 # 触发：master 分支上技能本体文件变化即发布；也可在 Actions 页手动运行
 # 注意：每次发布前必须先把 SKILL.md 的 version 递增（须高于 SkillHub 线上最新版），否则 publish 会被拒
+# 为什么要有「Assemble package」：SkillHub 对包内文件类型有白名单，LICENSE 等会被 400 拒绝；
+#   且 dry-run 不校验文件类型，只有正式 publish 才报错。故只挑运行必需文件，不整仓上传。
 
 on:
   push:
@@ -12,6 +14,7 @@ on:
       - 'scripts/**'
       - 'templates/**'
       - 'workflow/**'
+      - 'tests/**'
       - 'requirements.txt'
   workflow_dispatch:
 
@@ -25,6 +28,8 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      PKG: ${{ runner.temp }}/pkg
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,11 +47,24 @@ jobs:
       - name: Verify identity
         run: skillhub auth whoami
 
+      - name: Assemble package
+        run: |
+          mkdir -p "$PKG"
+          cp SKILL.md requirements.txt "$PKG/"
+          for d in references scripts templates workflow tests; do
+            if [ -d "$d" ]; then cp -r "$d" "$PKG/$d"; fi
+          done
+          find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} +
+          find "$PKG" -name '*.pyc' -delete
+          echo "--- package tree (files: $(find "$PKG" -type f | wc -l)) ---"
+          find "$PKG" -type f | sed "s|$PKG/||" | sort | head -100
+          echo "--- size: $(du -sh "$PKG" | cut -f1) ---"
+
       - name: Dry run
-        run: skillhub publish . --dry-run --host https://api.skillhub.cn
+        run: skillhub publish "$PKG" --dry-run --host https://api.skillhub.cn
 
       - name: Publish
         run: |
-          skillhub publish . \
+          skillhub publish "$PKG" \
             --host https://api.skillhub.cn \
             --changelog "$(git log -1 --pretty=%s)"
