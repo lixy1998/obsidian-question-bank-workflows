@@ -1,7 +1,13 @@
 name: Publish to SkillHub
 
 # 触发：master 分支上技能本体文件变化即发布；也可在 Actions 页手动运行
-# 注意：每次发布前必须先把 SKILL.md 的 version 递增（须高于 SkillHub 线上最新版），否则 publish 会被拒
+# 版本门禁：SkillHub 的 version 全局唯一，同一版本重复 publish 必报「slug 冲突」。
+#   故 publish 前先比对本次提交与上一提交的 SKILL.md version：
+#     · version 变了 → 正常发布
+#     · version 没变（只改了 references/scripts 等）→ 跳过发布，job 记为成功
+#     · 手动 workflow_dispatch → 无视版本门禁，强制执行（用于补发上次失败的发布）
+# 兜底：正式 publish 若仍撞「版本已存在」，降级为 warning 而非红灯，避免误报。
+# 注意：每次拟发布前仍须先把 SKILL.md 的 version 递增（须高于 SkillHub 线上最新版）
 # 为什么要有「Assemble package」：SkillHub 对包内文件类型有白名单，LICENSE 等会被 400 拒绝；
 #   且 dry-run 不校验文件类型，只有正式 publish 才报错。故只挑运行必需文件，不整仓上传。
 
@@ -31,21 +37,45 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect version change
+        id: ver
+        run: |
+          cur=$(awk '/^version:/{print $2; exit}' SKILL.md | tr -d '\r')
+          prev=$(git show HEAD~1:SKILL.md 2>/dev/null | awk '/^version:/{print $2; exit}' | tr -d '\r')
+          echo "本次 version: ${cur:-<未解析>} / 上一提交: ${prev:-<无>}"
+          if [ -z "$cur" ]; then
+            echo "::error::无法从 SKILL.md 解析 version"
+            exit 1
+          fi
+          if [ "$cur" = "$prev" ]; then
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "版本未变化 → 跳过发布（内容改动与版本无关）"
+          else
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            echo "版本变化 $prev → $cur → 执行发布"
+          fi
 
       - name: Install SkillHub CLI
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         run: |
           curl -fsSL https://skillhub.cn/install/install.sh | bash -s -- --cli-only
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Login to SkillHub
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         env:
           SKILLHUB_API_KEY: ${{ secrets.SKILLHUB_API_KEY }}
         run: skillhub login --key "$SKILLHUB_API_KEY" --host https://api.skillhub.cn
 
       - name: Verify identity
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         run: skillhub auth whoami
 
       - name: Assemble package
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         run: |
           PKG="$RUNNER_TEMP/pkg"
           mkdir -p "$PKG"
@@ -59,10 +89,27 @@ jobs:
           find "$PKG" -type f | sed "s|$PKG/||" | sort
 
       - name: Dry run
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         run: skillhub publish "$RUNNER_TEMP/pkg" --dry-run --host https://api.skillhub.cn
 
       - name: Publish
+        if: steps.ver.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch'
         run: |
-          skillhub publish "$RUNNER_TEMP/pkg" \
+          set +e
+          out=$(skillhub publish "$RUNNER_TEMP/pkg" \
             --host https://api.skillhub.cn \
-            --changelog "$(git log -1 --pretty=%s)"
+            --changelog "$(git log -1 --pretty=%s)" 2>&1)
+          rc=$?
+          echo "$out"
+          if [ $rc -ne 0 ]; then
+            # 兜底：该版本线上已存在时不算失败，仅告警（版本唯一，重发无意义）
+            if printf '%s' "$out" | grep -q '已存在'; then
+              echo "::warning::版本已存在于线上，跳过本次重复发布"
+              exit 0
+            fi
+            exit $rc
+          fi
+
+      - name: Skipped notice
+        if: steps.ver.outputs.should_publish != 'true' && github.event_name != 'workflow_dispatch'
+        run: echo "::notice::SKILL.md 的 version 未变化，本次只同步了内容文件，未触发发布"
