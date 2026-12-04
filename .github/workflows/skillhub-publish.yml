@@ -28,8 +28,6 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    env:
-      PKG: ${{ runner.temp }}/pkg
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,6 +47,7 @@ jobs:
 
       - name: Assemble package
         run: |
+          PKG="$RUNNER_TEMP/pkg"
           mkdir -p "$PKG"
           cp SKILL.md requirements.txt "$PKG/"
           for d in references scripts templates workflow tests; do
@@ -56,15 +55,14 @@ jobs:
           done
           find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} +
           find "$PKG" -name '*.pyc' -delete
-          echo "--- package tree (files: $(find "$PKG" -type f | wc -l)) ---"
-          find "$PKG" -type f | sed "s|$PKG/||" | sort | head -100
-          echo "--- size: $(du -sh "$PKG" | cut -f1) ---"
+          echo "--- files: $(find "$PKG" -type f | wc -l), size: $(du -sh "$PKG" | cut -f1) ---"
+          find "$PKG" -type f | sed "s|$PKG/||" | sort
 
       - name: Dry run
-        run: skillhub publish "$PKG" --dry-run --host https://api.skillhub.cn
+        run: skillhub publish "$RUNNER_TEMP/pkg" --dry-run --host https://api.skillhub.cn
 
       - name: Publish
         run: |
-          skillhub publish "$PKG" \
+          skillhub publish "$RUNNER_TEMP/pkg" \
             --host https://api.skillhub.cn \
             --changelog "$(git log -1 --pretty=%s)"
