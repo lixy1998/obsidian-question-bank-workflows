@@ -55,6 +55,11 @@ REGION_FILES = ("regions.md", "regions.yaml")
 
 # 默认播种目录
 SEED_DIR = "0-Template-模板/题库配置"
+# 分析基线骨架：人填的内容文档，播种到库内 `_分析基线/`，按考区／考试改名后使用。
+# 它不属于配置合并链（不被 profile()/regions() 读取），只为让工作流的引用不悬空。
+BASELINE_DIR = "3-Research-研究/_分析基线"
+BASELINE_TEMPLATES = ("分析基线-模板.md", "专题定义-模板.md")
+SKILL_BASELINE_DIR = SKILL_ROOT / "templates" / "_分析基线"
 
 _YAML_FENCE = re.compile(r"^```ya?ml\s*\n(.*?)^```", re.M | re.S)
 _WARNED = set()
@@ -369,22 +374,43 @@ def render_markdown(kind: str, data: dict) -> str:
             f"seed_version: {skill_version()}\n---\n\n# {title}\n\n{note}\n\n```yaml\n{body}\n```\n")
 
 
+def _backup(dst: Path) -> Path:
+    """覆盖前把原文件备份到系统临时目录（不落库、不落 scripts/）。"""
+    bak = Path(tempfile.gettempdir()) / "qb-config-bak" / dst.name
+    bak.parent.mkdir(parents=True, exist_ok=True)
+    bak.write_text(dst.read_text(encoding="utf-8"), encoding="utf-8")
+    return bak
+
+
 def seed(vault: Path, force=False) -> list:
-    """把内置默认写成库内配置。返回 ([(路径, 动作), ...])。"""
+    """把内置默认与分析基线骨架写成库内文件。返回 [(路径, 动作), ...]。
+
+    播种四件：
+    - `0-Template-模板/题库配置/{profile,regions}.md`——**机器读的结构口径**
+    - `3-Research-研究/_分析基线/{分析基线-模板,专题定义-模板}.md`——**人填的内容骨架**，
+      按考区／考试改名后填写（`分析基线-洛阳.md` 等）。骨架本身不是权威数据，
+      只为避免「工作流指向一个不存在的文件」。
+    """
+    items = []
+    for kind, name, data in (("profile", PROFILE_FILES[0], DEFAULT_PROFILE),
+                             ("regions", REGION_FILES[0], DEFAULT_REGIONS)):
+        items.append((vault / SEED_DIR / name, render_markdown(kind, data)))
+    for name in BASELINE_TEMPLATES:
+        src = SKILL_BASELINE_DIR / name
+        if not src.is_file():
+            _warn(f"[配置] 未找到基线骨架 {src}，跳过播种")
+            continue
+        items.append((vault / BASELINE_DIR / name, src.read_text(encoding="utf-8")))
+
     out = []
-    plan = [("profile", PROFILE_FILES[0], DEFAULT_PROFILE), ("regions", REGION_FILES[0], DEFAULT_REGIONS)]
-    for kind, name, data in plan:
-        dst = vault / SEED_DIR / name
+    for dst, text in items:
         if dst.exists() and not force:
             out.append((dst, "已存在，跳过"))
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
-            bak = Path(tempfile.gettempdir()) / "qb-config-bak" / f"{name}.bak"
-            bak.parent.mkdir(parents=True, exist_ok=True)
-            bak.write_text(dst.read_text(encoding="utf-8"), encoding="utf-8")
-            out.append((bak, "原文件已备份"))
-        dst.write_text(render_markdown(kind, data), encoding="utf-8")
+            out.append((_backup(dst), "原文件已备份"))
+        dst.write_text(text, encoding="utf-8")
         out.append((dst, "已写入"))
     return out
 

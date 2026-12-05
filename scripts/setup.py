@@ -68,10 +68,14 @@ def init_vault(vault: str) -> None:
             print(f"[建库] 模板已复制到 {dst}")
         else:
             print(f"[建库] 模板已存在，跳过：{dst}")
-    # 题库配置（profile / regions）：只播种缺失的，绝不覆盖库内已改过的副本
+    # 题库配置 + 分析基线骨架：只播种缺失的，绝不覆盖库内已改过的副本
     for path, act in qb_profile.seed(root):
-        print(f"[建库] 配置{act}：{path}")
-    print(f"[建库] 完成：{root}（六类别目录 + 功能目录 + 模板 + 题库配置）")
+        print(f"[建库] {act}：{path}")
+    print(f"[建库] 完成：{root}（六类别目录 + 功能目录 + 模板 + 题库配置 + 基线骨架）")
+    print(f"[建库] 口径改这里：{root / TEMPLATE_DIR / '题库配置'}"
+          f"（学段/册别/题型/枚举/考区地名；`python scripts/qb_profile.py --show` 查生效来源）")
+    print(f"[建库] 分析基线：{root / qb_profile.BASELINE_DIR}"
+          f"（按考区改名后填写，流程四/五分析前先比对）")
 
 
 def interactive() -> None:

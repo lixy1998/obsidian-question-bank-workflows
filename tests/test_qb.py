@@ -1752,6 +1752,15 @@ class TestProfileConfig(unittest.TestCase):
         self.assertTrue(all("已存在" in a for _, a in rows2), rows2)
         self.assertEqual(f.read_text(encoding="utf-8"), before)
 
+    def test_播种含基线骨架(self):
+        """初始化要同时给出 `_分析基线/` 骨架，否则工作流里的引用对他人是悬空的。"""
+        self.p.seed(self.vault)
+        d = self.vault / "3-Research-研究" / "_分析基线"
+        names = sorted(p.name for p in d.glob("*.md")) if d.is_dir() else []
+        self.assertEqual(names, sorted(self.p.BASELINE_TEMPLATES))
+        body = (d / "分析基线-模板.md").read_text(encoding="utf-8")
+        self.assertIn("考区", body, "骨架须留出考区／范围等填写位")
+
     def test_qb_schema导入期按库内配置生效(self):
         self._write("profile.md", "types: [判断题]")
         r = subprocess.run([PY, "-c", "import qb_schema; print(qb_schema.TYPES[0])"],

@@ -100,7 +100,10 @@ Obsidian历史题库搭建与组卷/
 │   ├── 历史试题模板.md             # 单题模板
 │   ├── 试题研究笔记.md             # A 档：单题/单卷研究
 │   ├── 试题报告笔记.md             # B 档：课/单元/专题/册别报告
-│   └── 组卷清单.yaml              # 组卷清单模板
+│   ├── 组卷清单.yaml              # 组卷清单模板
+│   └── _分析基线/                 # 分析基线骨架（播种到 vault/3-Research-研究/_分析基线/）
+│       ├── 分析基线-模板.md        # 考区实测基线骨架（按考区改名后填写）
+│       └── 专题定义-模板.md        # 专题受控定义骨架（按考试改名后填写）
 └── tests/                        # 离线回归测试（自建临时题库，不碰真库）
     ├── test_qb.py                # 93 条用例：字段/词表、题目文件判定、考区取值相似检测、frontmatter 解析失败、录入→校验→出卷→反查、答案区截断、13 册索引、docx 版式、本校卷登记
     ├── _snapshot.py              # 基线工具：出 6 个产物并逐部件比对 docx（拆分/重构时用）
@@ -124,7 +127,7 @@ pip install -r requirements.txt
 > ⚠ 系统 `python` 未必装了 `pyyaml`——2026-09-30 实测本机系统 Python 3.14 只有 `python-docx`，缺 `pyyaml` 会让 `scan_questions.py` 等核心脚本当场失败；受管环境一般带自带解释器（含 pyyaml / python-docx / pymupdf / numpy / cv2 / Pillow），可用它跑全部脚本。
 > **编码**：脚本在管道输出（AI 读取、重定向到文件）时自动切 UTF-8，Windows 控制台下 `--单元/--卷/--口径` 等中文参数不再显示为乱码。
 
-> 兼容通道（可选）：环境变量 `TNOTE_VAULT` 指定库根目录，优先级最高——Windows `setx TNOTE_VAULT "<你的vault路径>"`（新开终端生效）；macOS/Linux `export TNOTE_VAULT=/path/to/vault`。手动建库时在 vault 根下创建六类别目录：`初中-1中考真题 / 初中-2中考模拟题 / 初中-3阶段测试`、`高中-1高考真题 / 高中-2高考模拟题 / 高中-3阶段测试`，并复制 `templates/` 下三份 md 模板（`历史试题模板.md`、`试题研究笔记.md`、`试题报告笔记.md`）到 `{vault}/0-Template-模板/`（`组卷清单.yaml` 是脚本输入格式，不需复制）。
+> 兼容通道（可选）：环境变量 `TNOTE_VAULT` 指定库根目录，优先级最高——Windows `setx TNOTE_VAULT "<你的vault路径>"`（新开终端生效）；macOS/Linux `export TNOTE_VAULT=/path/to/vault`。手动建库时在 vault 根下创建六类别目录：`初中-1中考真题 / 初中-2中考模拟题 / 初中-3阶段测试`、`高中-1高考真题 / 高中-2高考模拟题 / 高中-3阶段测试`，并复制 `templates/` 下三份 md 模板（`历史试题模板.md`、`试题研究笔记.md`、`试题报告笔记.md`）到 `{vault}/0-Template-模板/`（`组卷清单.yaml` 是脚本输入格式，不需复制）；**题库配置与分析基线骨架**改用 `python scripts/qb_profile.py --sync` 一次性补齐（只补缺失，不覆盖已有）。
 
 > **可选**：扫描版 PDF/图片录入需要 MinerU 服务（`mineru-open-api` CLI + token）。无 token 时文字版文件（docx/md）可直接走免 OCR 链路，不影响核心使用。
 
