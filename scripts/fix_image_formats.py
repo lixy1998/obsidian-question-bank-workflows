@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""fix_image_formats.py — 题库图片巡检与修复（不可显示格式 + 非标准引用形态）
+"""fix_image_formats.py — 题库图片巡检与修复（格式 + 引用形态 + 挂载 + 正文提图）
 
-两类问题，一条命令：
+四类问题，一条命令：
 
 ① 格式：Obsidian（Chromium 渲染）**不显示 TIFF/TIF/EMF/WMF**，题库里存了就是一排破图。
   源头已在 read_docx.py / pull_pdf_images.py 加格式守卫，本脚本处理**存量**图片。
@@ -21,10 +21,16 @@
   漏挂引用**（真缺图），也可能是题面已改/图已弃用。巡检单列，需人工判断补引用，
   本脚本不自动挂图。
 
+④ 正文提图：题干写着「下图」「右图」「图8」，正文却没有任何图片嵌入——引用形态没坏，
+  是**压根没有引用**，Obsidian 与出卷都不会报错，只有人读题才发现。多为录入时漏图，
+  或把图中信息转录成文字后忘了删指代。巡检单列并标「同题号图 N 张」，0 张＝未入库、
+  >0 张＝可补引用；补图须对照原卷，本脚本不自动挂图。
+
 用法：
   # ① 巡检（只读，不动任何文件）
   python fix_image_formats.py
   python fix_image_formats.py --vault "<题库库路径>"
+  python fix_image_formats.py --fig-loose        # 正文提图巡检连弱指代（地图/图片/照片等）一起列
 
   # ② 修复（默认 dry-run，只打印计划）
   python fix_image_formats.py --fix
@@ -67,6 +73,28 @@ IMG_EXT = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "tif", "tiff",
 MD_REF = re.compile(r"\]\(([^)\s]+)\)")          # ![](images/x.jpg) / [](path)
 WK_REF = re.compile(r"!\[\[([^\]]+)\]\]")        # ![[images/x.jpg|300]]
 MD_IMG_ANY = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")   # 任意 md 图片引用（含 alt 非空 / URL 含空格）
+
+# ---- 正文图片指代（「正文提图、正文无图」巡检用，见 scan_fig_hints）----
+# 只收真指代本题配图的词。壁画／浮雕／漫画／宣传画／画像砖 一律不收：2026-12-05 全库
+# 实测这四类命中 15 处全是文字描述（「古埃及人喜欢用壁画和浮雕」「北伐时期漫画被广泛运用」），
+# 本就不需要图。
+FIG_STRONG = re.compile(
+    r"下图|上图|左图|右图|如图|图中|图示|见图|书影|"
+    r"图\s?[一二三四五六七八九十]+|图\s?\d+"
+)
+FIG_WEAK = re.compile(
+    r"地图|图片|图表|照片|插图|拓片|图版|"
+    r"统计图|柱状图|折线图|曲线图|饼状图|扇形图|"
+    r"地形图|疆域图|形势图|分布图|路线图|平面图|剖面图"
+)
+# 命中词的前一字若属此集合，说明「图」是别的词的尾字（版图中／地图中／欲图一国之进步），
+# 不是配图指代
+FIG_NOISE_BEFORE = set("版地书试宏蓝总舆欲")
+# 学生作图句：图要学生画，题干当然没有图
+FIG_DRAW = re.compile(
+    r"(绘制|设计|画出|画|用)[^。；\n]{0,8}示意图|示意图[^。；\n]{0,6}(说明|呈现|形式|方式|表示)"
+)
+FIG_CAPTION = re.compile(r"^\s*图\s?\d+\s*$")     # 独占一行的图注残留（原卷「图8」占位）
 
 
 def wk_target(inner):
@@ -269,6 +297,95 @@ def scan_orphans(vault, ref_map, img_by_name):
                 used.add(os.path.normcase(str(p.resolve())))
     return [p for ps in img_by_name.values() for p in ps
             if os.path.normcase(str(p.resolve())) not in used]
+
+
+_FM_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n?", re.S)
+
+
+def _body_of(txt):
+    """去 frontmatter → 正文。解析/答案里的「图中」「示意图」不计入图片指代
+    （2026-12-05 实测：不切 frontmatter 时「图」类误报接近翻倍）。"""
+    if txt.startswith("\ufeff"):
+        txt = txt[1:]
+    m = _FM_RE.match(txt)
+    return txt[m.end():] if m else txt
+
+
+def _sentence_at(txt, pos):
+    """取 pos 所在句（以 。；换行 为界）——判断「请绘制示意图」这类学生作图句用。"""
+    start = max(txt.rfind(c, 0, pos) for c in "。；\n")
+    ends = [e for e in (txt.find(c, pos) for c in "。；\n") if e != -1]
+    return txt[start + 1:(min(ends) if ends else len(txt))]
+
+
+def _nearby_figs(md):
+    """同目录 images/ 里按本题题号命名的图数量。
+
+    0＝图根本没入库（要回原卷补）；>0＝图在库、正文漏挂（记下文件名人工挂即可）。"""
+    d = md.parent / "images"
+    if not d.is_dir():
+        return 0
+    stem = md.stem
+    pat = re.compile(rf"0*{int(stem)}[_.\-]" if stem.isdigit() else rf"{re.escape(stem)}[_.\-]", re.I)
+    try:
+        return sum(1 for x in d.iterdir()
+                   if x.suffix.lower().lstrip(".") in IMG_EXT and pat.match(x.name))
+    except OSError:
+        return 0
+
+
+def scan_fig_hints(ref_map, loose=False):
+    """正文提到图、正文却没有任何图片嵌入 → 疑似缺图清单（只巡检，不自动修复）。
+
+    这类题在 Obsidian 与出卷时都不报错：引用形态没坏，是**压根没有引用**，只有人读题干
+    才发现「右图」「图8」无从看起。2026-12-05 全库实测 74 题命中：确证缺图 7 题（正文
+    写着「（图略）」「(见右图)」）、原图未存但图中信息已转录为文字或表格 26 题、误报
+    41 题（学生作图、古籍内的图、壁画浮雕等文字描述）。
+
+    判据：① 只扫题目文件（is_question_file）；② 只扫正文；③ 正文无任何图片嵌入
+    （md / wikilink 且扩展名属图片）；④ 命中强指代词；⑤ 排除学生作图句与「版图中／
+    地图中」这类词尾假图。弱指代（地图／图片／照片／图版…）默认不报——多是在讲地图史，
+    加 loose=True（--fig-loose）才列。
+
+    返回 [dict(path, words, caption, table, nearby)]，path 为题目文件的绝对 Path。
+    """
+    from qb_schema import is_question_file
+
+    pat = re.compile(f"{FIG_STRONG.pattern}|{FIG_WEAK.pattern}" if loose else FIG_STRONG.pattern)
+    out = []
+    for md, txt in ref_map.items():
+        if not is_question_file(md):
+            continue
+        body = _body_of(txt)
+        has_img = bool(MD_IMG_ANY.search(body))
+        if not has_img:
+            for m in WK_REF.finditer(body):
+                tgt = wk_target(m.group(1))
+                if os.path.splitext(tgt)[1].lower().lstrip(".") in IMG_EXT:
+                    has_img = True
+                    break
+        if has_img:
+            continue
+
+        words, caption = [], False
+        for m in pat.finditer(body):
+            if m.start() and body[m.start() - 1] in FIG_NOISE_BEFORE:
+                continue
+            if FIG_DRAW.search(_sentence_at(body, m.start())):
+                continue
+            w = m.group(0)
+            if w not in words:
+                words.append(w)
+            ls = body.rfind("\n", 0, m.start()) + 1
+            le = body.find("\n", m.start())
+            if FIG_CAPTION.match(body[ls:le if le != -1 else len(body)]):
+                caption = True
+        if not words:
+            continue
+        out.append({"path": md, "words": words, "caption": caption,
+                    "table": bool("<table" in body.lower() or re.search(r"^\s*\|.*\|\s*$", body, re.M)),
+                    "nearby": _nearby_figs(md)})
+    return sorted(out, key=lambda h: str(h["path"]))
 
 
 def build_ref_by_path(ref_map):
@@ -522,6 +639,8 @@ def main():
     ap.add_argument("--apply", action="store_true", help="真正执行；不加则只打印修复计划（dry-run）")
     ap.add_argument("--keep-original", action="store_true", help="保留原图（不移入回收站）")
     ap.add_argument("--backup", default=None, help="备份目录（默认 <库同级>/_imgfix_backup_<时间戳>）")
+    ap.add_argument("--fig-loose", action="store_true",
+                    help="「正文提图无图」巡检同时列弱指代（地图/图片/书影等，误报较多）")
     a = ap.parse_args()
 
     vault = get_vault(a.vault)
@@ -535,10 +654,11 @@ def main():
 
     bad_refs = scan_refs(ref_map, img_by_name)
     orphans = scan_orphans(vault, ref_map, img_by_name)
+    fig_hits = scan_fig_hints(ref_map, loose=a.fig_loose)
 
     # ---- 巡检报告 ----
-    if not bad and not bad_refs and not orphans:
-        print("\n✅ 图片格式、引用形态与图片挂载全部规范——无需修复")
+    if not bad and not bad_refs and not orphans and not fig_hits:
+        print("\n✅ 图片格式、引用形态、挂载与正文提图全部规范——无需修复")
         return
 
     if bad:
@@ -565,6 +685,23 @@ def main():
             kc = collections.Counter(it["kind"] for it in bad_refs[md])
             print(f"    {md.relative_to(vault)}  "
                   + "  ".join(f"{k}×{n}" for k, n in sorted(kc.items())))
+
+    if fig_hits:
+        n_ref = sum(len(h["words"]) for h in fig_hits)
+        print(f"\n发现 {len(fig_hits)} 题「正文提到图、正文却没有任何图片」（{n_ref} 处指代）：")
+        for h in fig_hits:
+            tags = []
+            if h["caption"]:
+                tags.append("图注残留")
+            if h["table"]:
+                tags.append("正文含表格/转录")
+            print(f"    {h['path'].relative_to(vault)}  [{'/'.join(h['words'])}]"
+                  f"  同题号图 {h['nearby']} 张" + ("  " + "  ".join(tags) if tags else ""))
+        print("    ⚠ 补图须对照原卷（本脚本不自动挂图）。同题号图 0 张＝图未入库；"
+              ">0 张多为正文漏挂，可直接补引用；")
+        print("      正文含表格/转录的，多半是录入时把图中信息转成了文字——删去「下图／右图／图N」字样即可")
+    else:
+        print("\n✅ 未发现「正文提图但无图」的题目")
 
     if orphans:
         print(f"\n发现 {len(orphans)} 张孤儿图（库内存在、但无任何笔记引用——多为「图已入库、正文漏挂」）：")

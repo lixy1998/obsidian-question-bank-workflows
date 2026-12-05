@@ -35,10 +35,6 @@ Obsidian历史题库搭建与组卷/          # 仓库工作区：D:\WorkDaily-�
 ├── LOCAL-PATCH-2026-09.md        # 变更记录历史归档（2026-09 共 35 条）
 ├── PLAN-配置分层改造.md           # 配置分层改造方案（库内口径 vs skill 内置默认；2026-12）
 ├── LICENSE                       # CC BY-NC-SA 4.0
-├── .gitignore                    # 忽略 __pycache__ / *.bak-* / 测试临时目录 / skill_config.json
-├── .github/                      # CI：push 触及技能本体即自动发布到 SkillHub
-│   └── workflows/
-│       └── skillhub-publish.yml  # 发布流水线（版本门禁：version 未变则跳过，变了才 publish）
 ├── scripts/                      # 可执行脚本（扁平：每个 .py 都是可逐条调用的入口）
 │   ├── qb_schema.py              # 公共模块：词表（课名+单元层级）+ 路径规则 + 校验 + 权威序
 │   ├── qb_profile.py             # 库内口径配置层：内置默认 + 库内 profile/regions 覆盖（--show/--validate/--check/--sync）
@@ -195,7 +191,6 @@ python scripts/scan_volume.py --册 9上 --卷 "洛阳市2025-2026学年9上期�
 - 课名词表（BOOK_INDEX）依据人民教育出版社 2024/2025/2026 版初中历史教材（按教材首印定版年份命名版本节；**9 下已于 2026-08-27 据教材实物核对，子目全部确认**）与统编高中教材（纲要上下 + 选必 1-3，仅用于定位字段校验）
 - 素养词表依据《义务教育历史课程标准（2022年版）》《普通高中历史课程标准（2017年版2020年修订）》及郑林「历史学科能力 3 层次 9 要素」、徐奉先 3×3 能力框架整理
 - 代码与文档采用 **CC BY-NC-SA 4.0**（署名-非商业性使用-相同方式共享），详见 `LICENSE`
-- 作者：**教历史的史知行**（微信公众号「教历史的史知行」）
 
 ## FAQ
 

@@ -1102,8 +1102,12 @@ class TestReadmeTree(unittest.TestCase):
     """README 的「目录结构」树必须与真实文件树一致（防文档漂移）。
 
     历史问题：该树曾把 `tests/` 画成 `└──`（看着像 scripts/ 的子目录，实际两者平级）、
-    `paperkit/` 是 12 个模块却只列了一行、`_snapshot.py`/`_baseline.json`/`.gitignore`
-    从未登记、`test_qb.py` 的用例数停在 35（实际 51）。
+    `paperkit/` 是 12 个模块却只列了一行、`_snapshot.py`/`_baseline.json` 从未登记、
+    `test_qb.py` 的用例数停在 35（实际 51）。
+
+    2026-12-05 起，`.gitignore` 与 `.github/`（CI 发布流水线）**不再登记进目录树**：
+    这两项是仓库工程件，不是技能资产——用户看目录树是为了知道「装了之后有什么」，
+    CI 与忽略规则与他无关。故两侧（技能实体目录 / 仓库工作副本）都不要求出现在树里。
     """
 
     README = SKILL / "README.md"
@@ -1111,9 +1115,6 @@ class TestReadmeTree(unittest.TestCase):
     # 本机文件：README 树里列出（帮用户知道它在哪），但**已 gitignore**，
     # 因此新克隆的仓库里合法地不存在——校验「树→磁盘」时豁免。
     LOCAL_ONLY = {"skill_config.json"}
-    # 仓库专属（仅 GitHub 工作副本有；技能实体目录 `~/.agents/skills/…` 不含 CI）——
-    # 两侧都跑测试时不得因此报「树里有、磁盘没有」。
-    REPO_ONLY = {".github", "workflows", "skillhub-publish.yml"}
 
     def _tree_entries(self):
         text = self.README.read_text(encoding="utf-8")
@@ -1129,8 +1130,10 @@ class TestReadmeTree(unittest.TestCase):
     def _actual_entries(self):
         # `.local-backup` 是仓库侧的本地备份目录（已入 .gitignore），不随分发、也不登记进 README 树
         # `.dsh-project-memory` 是宿主工具自动生成的隐藏目录，非 skill 资产
+        # `.gitignore` / `.github` 是仓库工程件（忽略规则、CI 流水线），非技能资产，不登记进树
         skip = {"__pycache__", "_tmp", "_snap", "_dbg", "_dbg2", "_audit_tmp",
-                "_acl-recovery", ".git", ".local-backup", ".dsh-project-memory"}
+                "_acl-recovery", ".git", ".local-backup", ".dsh-project-memory",
+                ".gitignore", ".github"}
         return {str(p.relative_to(SKILL)).replace("\\", "/")
                 for p in SKILL.rglob("*") if not any(s in p.parts for s in skip)}
 
@@ -1143,8 +1146,6 @@ class TestReadmeTree(unittest.TestCase):
             name = e.rstrip("/")
             if name in self.LOCAL_ONLY:
                 continue                     # 本机文件，未初始化时不存在属正常
-            if name in self.REPO_ONLY:
-                continue                     # 仓库专属（CI 配置），技能实体目录没有属正常
             pool = dirs if e.endswith("/") else leaves
             if name not in pool:
                 missing.append(e)
