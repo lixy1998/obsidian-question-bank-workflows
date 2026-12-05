@@ -27,6 +27,7 @@ import sys
 from collections import Counter
 
 from qb_bootstrap import bootstrap, require_vault
+import qb_profile
 from qb_schema import (BOOKS, DIFFICULTIES, REQUIRED_FIELDS, TYPES,
                        TYPE_ALIASES,
                        SchemaError, as_list, is_question_file,
@@ -137,20 +138,13 @@ def _lev_le1(a: str, b: str) -> bool:
     return False
 
 
-# 已知合法考区取值（省级行政区 + 河南各地市 + 无地域属性的规范值）。
+# 已知合法考区取值（省级行政区 + 本地地市 + 无地域属性的规范值）。
+# 2026-12-05 起取自库内 `regions`（`{vault}/0-Template-模板/题库配置/regions.md`，缺省内置默认）：
+# 换考区只改库内配置，不必改脚本。
 # 用途：区分「合法近邻」与「同义异写」——两个**都**在此集合内且字形相近者是合法近邻
 # （河南/海南、湖南/湖北、广东/广西、安阳/南阳…），不得报；只要有一方在集合外，
 # 就说明出现了集合外的变体写法（洛阳市、郑洲、洛阳涧西…），才提示人工确认。
-KNOWN_AREAS = {
-    "北京", "天津", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江",
-    "上海", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南",
-    "湖北", "湖南", "广东", "广西", "海南", "重庆", "四川", "贵州",
-    "云南", "西藏", "陕西", "甘肃", "青海", "宁夏", "新疆",
-    "台湾", "香港", "澳门",
-    "郑州", "开封", "洛阳", "平顶山", "安阳", "鹤壁", "新乡", "焦作",
-    "濮阳", "许昌", "漯河", "三门峡", "南阳", "商丘", "信阳", "周口", "驻马店", "济源",
-    "全国", "原创", "案例",
-}
+KNOWN_AREAS = set(qb_profile.regions()["areas"])
 
 
 def area_similar_hits(area_counter: Counter):

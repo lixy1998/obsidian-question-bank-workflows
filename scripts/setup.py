@@ -18,13 +18,14 @@ import sys
 from pathlib import Path
 
 from qb_bootstrap import bootstrap
+import qb_profile
+from qb_schema import (CATEGORIES, EVIDENCE_DIR, INBOX_DIR, INDEX_DIR,
+                       REPORT_DIR, STAGES, TEMPLATE_DIR)
 
 SCRIPTS = Path(__file__).parent
 SKILL_ROOT = SCRIPTS.parent
 CONFIG_FILE = SCRIPTS / "skill_config.json"
 TEMPLATES_DIR = SKILL_ROOT / "templates"
-CATEGORIES = ["初中-1中考真题", "初中-2中考模拟题", "初中-3阶段测试",
-              "高中-1高考真题", "高中-2高考模拟题", "高中-3阶段测试"]
 
 
 def load_config() -> dict:
@@ -42,15 +43,20 @@ def write_config(vault: str) -> None:
 
 
 def init_vault(vault: str) -> None:
-    """建库：六类别目录 + 功能目录（Inbox/1-MoC-索引/2-Evidence-依据/3-Research-研究/0-Template）+ 复制模板。"""
+    """建库：六类别目录 + 功能目录 + 复制模板 + 播种题库配置。
+
+    类别与功能目录名一律取自 `qb_schema`（2026-12-05 起由库内 profile 决定，脚本内不再重复
+    定义——此前 `setup.py` 与 `qb_schema.py` 各写一份，改口径要改两处）。
+    """
     root = Path(vault)
     root.mkdir(parents=True, exist_ok=True)
-    for c in CATEGORIES:
-        (root / c).mkdir(parents=True, exist_ok=True)
+    for s in STAGES:
+        for c in CATEGORIES.get(s, []):
+            (root / f"{s}-{c}").mkdir(parents=True, exist_ok=True)
     # 功能目录（空目录也建，保证链路有落点；题根中的 案例学习 仍按需手工建）
-    for d in ("Inbox-收集", "1-MoC-索引", "2-Evidence-依据", "3-Research-研究", "0-Template-模板"):
+    for d in (INBOX_DIR, INDEX_DIR, EVIDENCE_DIR, REPORT_DIR, TEMPLATE_DIR):
         (root / d).mkdir(parents=True, exist_ok=True)
-    tpl_dir = root / "0-Template-模板"   # 与 qb_schema.TEMPLATE_DIR 同名
+    tpl_dir = root / TEMPLATE_DIR
     tpl_dir.mkdir(parents=True, exist_ok=True)
     tpls = sorted(TEMPLATES_DIR.glob("*.md")) if TEMPLATES_DIR.exists() else []
     if not tpls:
@@ -62,7 +68,10 @@ def init_vault(vault: str) -> None:
             print(f"[建库] 模板已复制到 {dst}")
         else:
             print(f"[建库] 模板已存在，跳过：{dst}")
-    print(f"[建库] 完成：{root}（六类别目录 + 功能目录 + 模板）")
+    # 题库配置（profile / regions）：只播种缺失的，绝不覆盖库内已改过的副本
+    for path, act in qb_profile.seed(root):
+        print(f"[建库] 配置{act}：{path}")
+    print(f"[建库] 完成：{root}（六类别目录 + 功能目录 + 模板 + 题库配置）")
 
 
 def interactive() -> None:

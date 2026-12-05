@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import qb_schema  # noqa: E402
+import qb_profile  # noqa: E402
 from qb_bootstrap import bootstrap, require_vault  # noqa: E402
 
 
@@ -83,15 +84,13 @@ CITE = re.compile(r"(?P<vol>" + VOL_PAT + r")\s*第\s*(?P<seq>\d{1,2})\s*题")
 ANY_SEQ = re.compile(r"第\s*(\d{1,2})\s*题")
 
 # ---- 卷目录索引 ----
-PLACES = ["洛阳", "郑州", "南阳", "信阳", "开封", "安阳", "新乡", "许昌", "漯河",
-          "三门峡", "商丘", "周口", "驻马店", "平顶山", "焦作", "濮阳", "鹤壁", "济源",
-          "广东", "山东", "江西", "湖北", "河北", "湖南", "安徽", "山西", "陕西", "全国",
-          "河南", "实验中学", "二七区", "经开区", "涧西区", "洛龙区", "西工区",
-          "中原区", "金水区", "驿城区"]
+# 2026-12-05 起取自库内 `regions`（`{vault}/0-Template-模板/题库配置/regions.md`，缺省内置默认）：
+# 换考区加地名只改库内配置。
+_RG = qb_profile.regions()
+PLACES = list(_RG["place_words"])
 
 # 区级限定词：表述与目录必须"同有同无"，否则「洛阳市一模」会撞上「洛阳涧西区一模」
-DISTRICTS = ["涧西区", "洛龙区", "西工区", "老城区", "瀍河区", "二七区", "经开区",
-             "中原区", "金水区", "驿城区", "川汇区", "宛城区", "卧龙区", "实验中学"]
+DISTRICTS = list(_RG["district_words"])
 
 
 def build_volume_index():

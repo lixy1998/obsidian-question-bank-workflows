@@ -10,6 +10,27 @@
 
 ---
 
+## 2026-12-05 · ⚙️ 口径分层：库内配置覆盖 skill 内置默认（v1.48.0）
+
+**缘起**：skill 里混着三种性质不同的东西——引擎（scripts）、学科方法论（fields/素养标签/排版国标）、**本库口径**（洛阳基线、河南 14 专题、河南考区地名、难度实测基线）。前两类换地区仍成立，第三类换考区即失效，却同样被写死在 skill 内，**改口径只能改源码**，改完即与上游分叉。
+
+**判据（本次改造的唯一准绳）**：换一个老师／地区／学校／教材版本后，这条内容是否仍然成立？成立 → skill；不成立 → 库。据此教材词表 `BOOK_INDEX.md` **不迁**（统编三科全国统一），分析基线与专题定义**迁库**。
+
+**改动**（新增 1 脚本 + 改 6 脚本 + 迁 2 文档 + 改 10 处引用）：
+
+1. **新增 `scripts/qb_profile.py`**：内置默认（`DEFAULT_PROFILE`／`DEFAULT_REGIONS`）+ 库内覆盖。探测 `{vault}/0-Template-模板/题库配置/{profile,regions}.md`（**`.md` 取首个 yaml 代码块**，兼容 `.yaml`；Obsidian 不显示 `.yaml`，故 md 为主）；映射逐键深合并、**列表整体替换**；三档错误处置＝缺失静默回落／语法错告警回落／`--validate` 严格校验退出码 4。CLI：`--show`（逐项显示来源）`--validate` `--check`（比对 seed 三态）`--sync`（播种不覆盖）`--dump-defaults`。
+2. **`qb_schema.py` 接入**：`STAGES/CATEGORIES/BOOKS/TYPES/TYPE_ALIASES/DIFFICULTIES/SOURCE_TAG_HINTS/REQUIRED_FIELDS`、6 个功能目录名、4 条体例正则、册别→词表版本、权威序 全部改由 `_P = qb_profile.profile()` 取值，**常量名保持不变** ⇒ 约 25 处 `from qb_schema import …` 调用点零改动。
+3. **三处本地常量外置**：`scan_questions.KNOWN_AREAS` → `regions.areas`；`linkify_citations.PLACES/DISTRICTS` → `regions.place_words/district_words`；`paperkit/checkup` 的 `DIFF_TARGET/DIFF_TOL/DIFF_BASELINE/BASE_GAP/BOOK_ORDER` → `profile.difficulty`／`profile.books`。
+4. **`setup.py` 去重**：删掉与 `qb_schema` 重复定义的 `CATEGORIES`（此前改口径要改两处），`--init` 时顺带播种配置（只补缺失）。
+5. **两份文档迁库**：`references/分析基线-洛阳.md`、`references/专题定义-河南中考14专题.md` → `{vault}/3-Research-研究/_分析基线/`（skill 内删除，git 可回溯）；SKILL/README/fields/02/04/05 共 10 处引用改指库内。
+6. `tests/test_qb.py`：`CLI_SCRIPTS` 登记 `qb_profile.py`；新增 `TestProfileConfig` 7 项（无配置回落／键级合并且列表整体替换／空枚举报错／语法错不崩／`.yaml` 双格式／播种不覆盖／子进程验证 qb_schema 导入期按库内配置生效）。README 目录树补登新条目。
+
+**验证**：`tests/test_qb.py` **121 项全绿**（原 114 + 新增 7）；真库 `TNote` 播种后 `--show` 两项均指向库内文件、`--validate` 通过、`--check` 一致；`scan_questions.py` 全库 **✓ 无问题**；临时库实跑 `setup --init` 六类别目录 + 模板 + `题库配置/{profile,regions}.md` 齐全。
+
+**踩坑留痕**：初版只把 `_UNIT_RE` 换成配置取值而漏删紧随其后的旧 `ACTIVITY_UNIT`／`_ACTIVITY_LINE_RE` 两行，造成同名常量二次赋值、以硬编码覆盖回配置值——**改常量块必须整段核对到下一个区块标题**，不能只替换第一行。
+
+---
+
 ## 2026-11-07 · 🖼 图片质量关口：把「低质图体检」写进录入流程（v1.44.0）
 
 **缘起**：题库 1512 张带图注图中有 319 张过小/过糊，此前只在「想补图时才想起来查」，判定散在脑子里 → 出卷或复查时要重新判断一遍＝返工。用户要求把它固化为**录入时的规范动作**。

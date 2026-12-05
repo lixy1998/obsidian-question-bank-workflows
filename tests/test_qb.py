@@ -37,7 +37,7 @@ CLI_SCRIPTS = [
     "find_better_images.py", "fix_arabic_numerals.py",
     "fix_image_formats.py", "fix_item_spacing.py", "fix_quote_to_plain.py", "fix_table_render.py",
     "gen_index.py", "gen_problem.py", "import_from_md.py",
-    "linkify_citations.py", "normalize_id.py", "pull_pdf_images.py",
+    "linkify_citations.py", "normalize_id.py", "pull_pdf_images.py", "qb_profile.py",
     "read_docx.py", "record_usage.py", "scan_lesson.py", "scan_missed.py", "scan_questions.py",
     "scan_volume.py", "setup.py", "verify_against_source.py", "verify_paper_layout.py",
 ]
@@ -1674,6 +1674,85 @@ class Test反查卷首剔除(unittest.TestCase):
         lines = ["材料一  1．本卷为某校史料汇编。", "（1）概括其内容。（6分）"]
         self.assertEqual(len(bt.drop_header_notes(lines)), 2,
                          "行首不是数字编号的正文行不得误删")
+
+
+class TestProfileConfig(unittest.TestCase):
+    """库内口径配置层（qb_profile）：覆盖、回落、校验、播种、双格式。
+
+    配置在 qb_schema **导入期**求值，故「qb_schema 是否按库内配置生效」必须走子进程；
+    本类其余用例直接 reload 模块缓存，快且不污染其它测试。
+    """
+
+    def setUp(self):
+        import qb_profile
+        self.p = qb_profile
+        self._old = os.environ.get("TNOTE_VAULT")
+        self.vault = TMP_ROOT / ("cfg_" + uuid.uuid4().hex[:8])
+        self.vault.mkdir(parents=True, exist_ok=True)
+        os.environ["TNOTE_VAULT"] = str(self.vault)
+        self.p.reload()
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("TNOTE_VAULT", None)
+        else:
+            os.environ["TNOTE_VAULT"] = self._old
+        self.p.reload()
+        _safe_rmtree(self.vault)
+
+    @property
+    def cfg_dir(self):
+        return self.vault / "0-Template-模板" / "题库配置"
+
+    def _write(self, name, yaml_text, kind="profile"):
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        body = ("---\ntype: qb-config\nkind: " + kind + "\n---\n\n# 配置\n\n"
+                "```yaml\n" + yaml_text + "\n```\n")
+        (self.cfg_dir / name).write_text(body, encoding="utf-8")
+        self.p.reload()
+
+    def test_无配置回落内置默认(self):
+        self.assertEqual(self.p.profile()["types"], self.p.DEFAULT_PROFILE["types"])
+        self.assertIsNone(self.p.sources()["profile"])
+
+    def test_键级合并且列表整体替换(self):
+        self._write("profile.md", "types: [判断题]\ndifficulties: [易, 难]")
+        cfg = self.p.profile()
+        self.assertEqual(cfg["types"], ["判断题"])
+        self.assertEqual(cfg["difficulties"], ["易", "难"])               # 列表整体替换
+        self.assertEqual(cfg["books"], self.p.DEFAULT_PROFILE["books"])   # 未写的键继承
+
+    def test_空枚举校验报错(self):
+        self._write("profile.md", "types: []")
+        errs = self.p.validate()
+        self.assertTrue(any("types" in e for e in errs), errs)
+
+    def test_语法错误回落且不崩(self):
+        self._write("profile.md", "types: [未闭合")
+        self.assertEqual(self.p.profile()["types"], self.p.DEFAULT_PROFILE["types"])
+
+    def test_yaml格式同样被读取(self):
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg_dir / "regions.yaml").write_text("areas: [甲, 乙]\n", encoding="utf-8")
+        self.p.reload()
+        self.assertEqual(self.p.regions()["areas"], ["甲", "乙"])
+
+    def test_播种不覆盖库内已改(self):
+        rows = self.p.seed(self.vault)
+        self.assertTrue(any("已写入" in a for _, a in rows), rows)
+        f = self.cfg_dir / "profile.md"
+        before = f.read_text(encoding="utf-8")
+        rows2 = self.p.seed(self.vault)
+        self.assertTrue(all("已存在" in a for _, a in rows2), rows2)
+        self.assertEqual(f.read_text(encoding="utf-8"), before)
+
+    def test_qb_schema导入期按库内配置生效(self):
+        self._write("profile.md", "types: [判断题]")
+        r = subprocess.run([PY, "-c", "import qb_schema; print(qb_schema.TYPES[0])"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           cwd=str(SCRIPTS), env=sub_env(self.vault))
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(r.stdout.strip(), "判断题")
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ Obsidian历史题库搭建与组卷/          # 仓库工作区：D:\WorkDaily-�
 ├── requirements.txt              # Python 依赖（核心 pyyaml + 可选 docx/pymupdf/numpy/cv2/Pillow）
 ├── LOCAL-PATCH.md                # 本地改造记录（每条含根因 / 改法 / 回归证据；只留当月）
 ├── LOCAL-PATCH-2026-09.md        # 变更记录历史归档（2026-09 共 35 条）
+├── PLAN-配置分层改造.md           # 配置分层改造方案（库内口径 vs skill 内置默认；2026-12）
 ├── LICENSE                       # CC BY-NC-SA 4.0
 ├── .gitignore                    # 忽略 __pycache__ / *.bak-* / 测试临时目录 / skill_config.json
 ├── .github/                      # CI：push 触及技能本体即自动发布到 SkillHub
@@ -40,6 +41,7 @@ Obsidian历史题库搭建与组卷/          # 仓库工作区：D:\WorkDaily-�
 │       └── skillhub-publish.yml  # 发布流水线（版本门禁：version 未变则跳过，变了才 publish）
 ├── scripts/                      # 可执行脚本（扁平：每个 .py 都是可逐条调用的入口）
 │   ├── qb_schema.py              # 公共模块：词表（课名+单元层级）+ 路径规则 + 校验 + 权威序
+│   ├── qb_profile.py             # 库内口径配置层：内置默认 + 库内 profile/regions 覆盖（--show/--validate/--check/--sync）
 │   ├── qb_bootstrap.py           # 启动引导：依赖预检 / 管道 UTF-8 / vault 定位
 │   ├── setup.py                  # 首次配置引导（写入 vault 配置 + 建库）
 │   ├── gen_problem.py            # JSON → 单题 md
@@ -89,17 +91,15 @@ Obsidian历史题库搭建与组卷/          # 仓库工作区：D:\WorkDaily-�
 │   ├── 03-check.md               # 流程三 校验与词表维护（含定位字段/多值配对提示）
 │   ├── 04-angle-analysis.md      # 流程四 多维度考查方向分析
 │   └── 05-range-analysis.md      # 流程五 册别/学段考试范围分析
-├── references/                   # 参考文档（字段 / 词表 / 版式 / 基线）
+├── references/                   # 参考文档（字段 / 词表 / 版式 / 图片）
 │   ├── fields.md                 # 字段详解 + JSON 模板 + 卷名命名约定 + 多值录入判据 + 一题多卷与去重
 │   ├── book_index.md             # BOOK_INDEX 结构与维护（含单元层级与修订联动）
 │   ├── 素养能力标签体系.md             # 素养/层次水平/能力受控词表（唯一权威）
 │   ├── 学史方法正文.md             # 新教材「学史方法」栏目正文要点（含主考/兼涉两档纳入口径）
-│   ├── 专题定义-河南中考14专题.md       # 河南中考 14 专题受控定义（课名组/单元组/关键词组）
 │   ├── 试卷排版规范.md             # 成卷版式（国标合规层 + 原卷惯例层 + 图文混排）
 │   ├── 标准-试卷排版依据.md         # 标准依据（强制/推荐/惯例三档 + 河南中考实测）
 │   ├── 试卷版式核验矩阵.md          # 条款 ↔ 依据 ↔ 实现 ↔ 核验方式
-│   ├── 参考-图片与图注修复.md        # 录入链路图片问题修复（图注丢失/空 alt/孤儿图/低质图补图）
-│   └── 分析基线-洛阳.md            # 实测对照基线（课次热度/卷面结构/分值口径）
+│   └── 参考-图片与图注修复.md        # 录入链路图片问题修复（图注丢失/空 alt/孤儿图/低质图补图）
 ├── templates/                    # 模板（初始化时复制到 vault）
 │   ├── 历史试题模板.md             # 单题模板
 │   ├── 试题研究笔记.md             # A 档：单题/单卷研究
@@ -175,7 +175,7 @@ python scripts/scan_volume.py --册 9上
 python scripts/scan_volume.py --册 9上 --卷 "洛阳市2025-2026学年9上期末"
 ```
 
-> 两个分析流程的**报告落点统一为 vault `3-Research-研究/`**；对照基线（洛阳各册实测结论、分值口径）见 `references/分析基线-洛阳.md`。报告笔记的属性字段、命名与模板见 `references/fields.md`「试题研究笔记属性」（模板：`templates/试题报告笔记.md`）。流程细节：`workflow/04-angle-analysis.md`、`workflow/05-range-analysis.md`。
+> 两个分析流程的**报告落点统一为 vault `3-Research-研究/`**；对照基线（本考区各册实测结论、分值口径）见 `{vault}/3-Research-研究/_分析基线/分析基线-洛阳.md`——**随库走，不入 skill**。报告笔记的属性字段、命名与模板见 `references/fields.md`「试题研究笔记属性」（模板：`templates/试题报告笔记.md`）。流程细节：`workflow/04-angle-analysis.md`、`workflow/05-range-analysis.md`。
 
 ## 文档
 
@@ -186,7 +186,8 @@ python scripts/scan_volume.py --册 9上 --卷 "洛阳市2025-2026学年9上期�
 - **成卷版式**：`references/试卷排版规范.md` — 卷头/大题/选项/图文混排/合规字号行距/交付前自检
 - **排版依据**：`references/标准-试卷排版依据.md` — GB 40070-2021（强制）条文与数值、河南中考卷实测、纸张与折页规格
 - **核验矩阵**：`references/试卷版式核验矩阵.md` — 条款↔依据↔实现↔核验方式（脚本/人工/印制）
-- **分析基线**：`references/分析基线-洛阳.md` — 洛阳各册实测结论与分值口径（对照用，逐年更新）
+- **分析基线**：`{vault}/3-Research-研究/_分析基线/` — 本考区实测结论、专题定义与分值口径（**随库走**，逐年更新）
+- **库内配置**：`{vault}/0-Template-模板/题库配置/{profile,regions}.md` — 结构口径与考区地名（**随库走**；`scripts/qb_profile.py --show` 查生效来源，`--validate` 严格校验）
 
 ## 来源与许可
 

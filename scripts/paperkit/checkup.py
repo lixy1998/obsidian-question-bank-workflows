@@ -7,6 +7,7 @@ import re
 from collections import Counter
 
 from qb_schema import as_list
+import qb_profile
 
 from paperkit.balance import print_balance
 from paperkit.markup import extract_images, split_stem_opts
@@ -18,19 +19,18 @@ from paperkit.spec import effective_answer, short_lesson
 # 对标《关于高质量组卷的几点建议》（开花仙人掌 2026-10-29）的四条整卷要求：
 # ① 材料形式多元（文字/表格/图像）② 主观题素养各有侧重、不重复
 # ③ 通史时序顺排 ④ 整卷难度按分值合 7:2:1。四项**均为提示级**，不阻断出卷。
-DIFF_TARGET = {"易": 0.70, "中": 0.20, "难": 0.10}   # 整卷按分值的**设计目标** 7:2:1
-DIFF_TOL = 0.10                                   # 三档允许偏离设计目标 10 个百分点
-# 真题难度**标注**基线（河南中考 2022-2026 实测，2026-10-29 统计；证据与口径见
-# references/分析基线-洛阳.md「真题难度标注基线」）。⚠ 这是「人怎么标」的分布，不是难度
-# 系数——2010-2021 那 398 题 100% 标「中」，2022 年起才分化；故用**选择题题量**比对最有分辨力。
-DIFF_BASELINE = {
-    "choice": {"易": 0.37, "中": 0.63, "难": 0.00},   # 选择题题量口径（n=100）
-    "total": {"易": 0.15, "中": 0.75, "难": 0.10},    # 整卷分值口径（300 分）
-}
-BASE_GAP = 0.15                                   # 选择题易题低于基线 15 个点才告警
+# 2026-12-05 起目标值与难度基线取自库内 `profile.difficulty`（缺省内置默认），
+# 换考区或换学校口径只改库内配置。
+_D = qb_profile.profile()["difficulty"]
+DIFF_TARGET = _D["target"]                        # 整卷按分值的**设计目标**（默认 7:2:1）
+DIFF_TOL = _D["tolerance"]                        # 三档允许偏离设计目标的百分点
+# 真题难度**标注**基线（缺省值＝河南中考 2022-2026 实测）。⚠ 这是「人怎么标」的分布，
+# 不是难度系数——2010-2021 那 398 题 100% 标「中」，2022 年起才分化；故用**选择题题量**
+# 比对最有分辨力。
+DIFF_BASELINE = _D["baseline"]
+BASE_GAP = _D["baseline_gap"]                     # 选择题易题低于基线多少点才告警
 OPEN_TYPES = {"论述题", "综合探究题"}                # 开放性题型（设问梯度靠它撑）
-BOOK_ORDER = ["7上", "7下", "8上", "8下", "9上", "9下",
-              "纲要上", "纲要下", "选必1", "选必2", "选必3", "选修1", "选修2"]
+BOOK_ORDER = list(qb_profile.profile()["books"])  # 册别顺序（含高中）
 _TABLE_SEP_RE = re.compile(r"^\s*\|?[\s:|-]*-{3,}[\s:|-]*\|?\s*$")
 
 

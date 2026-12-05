@@ -13,8 +13,18 @@ import os
 import re
 from pathlib import Path
 
+import qb_profile
+
 # 本技能内配置文件：首次使用引导写入（setup.py --vault 或 AI 询问后写入）；已加入 .gitignore，不随仓库发布
 CONFIG_FILE = Path(__file__).parent / "skill_config.json"
+
+# 生效的结构口径（2026-12-05 起）：库内配置覆盖 skill 内置默认，见 `qb_profile.py`。
+# 导入期一次性求值，常量名保持不变——`from qb_schema import TYPES` 等约 25 处引用无需改动。
+# 任何加载异常都由 qb_profile 内部消化；此处再包一层，确保「配置问题绝不拖垮导入」。
+try:
+    _P = qb_profile.profile()
+except Exception:  # pragma: no cover - 防御性兜底
+    _P = dict(qb_profile.DEFAULT_PROFILE)
 
 
 def load_config() -> dict:
@@ -56,44 +66,38 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ---- 受控词表 ----
-STAGES = ["初中", "高中"]
+# 全部取自库内 `profile`（缺省为内置默认）。库内改口径即全库生效，不必改源码。
+STAGES = _P["stages"]
 # 类别 = 目录序号前缀 + 类别名（如 初中-1中考真题）；原创/改编不占目录，走「来源」标签
-CATEGORIES = {
-    "初中": ["1中考真题", "2中考模拟题", "3阶段测试"],
-    "高中": ["1高考真题", "2高考模拟题", "3阶段测试"],
-}
-BOOKS = ["7上", "7下", "8上", "8下", "9上", "9下",
-         "纲要上", "纲要下", "选必1", "选必2", "选必3",
-         # 高中选修两模块（官方未编写教材，依课标选修课程的内容要求建表，2026-09-28 起）
-         "选修1", "选修2"]
+CATEGORIES = _P["categories"]
+BOOKS = _P["books"]
 # 题型受控枚举（2026-09-26 起「小论文」统一为「论述题」；2026-10-20 实测库内
 # `*_小论文` 目录 0 个、`题型: 小论文` 0 条，迁移已完成）
-TYPES = ["选择题", "材料解析题", "论述题", "综合探究题", "填空题"]
+TYPES = _P["types"]
 # 旧值兼容：录入/扫描遇旧值自动归一为论述题，不再作为合法枚举（保留仅为容错手工输入旧称，
 # 目录名层面不再做兼容——见下方说明）
-TYPE_ALIASES = {"小论文": "论述题"}
-DIFFICULTIES = ["易", "中", "难"]
+TYPE_ALIASES = _P.get("type_aliases") or {}
+DIFFICULTIES = _P["difficulties"]
 # 来源标签：出处标签自由（卷名/教材课名），类型标签建议受控：
 # 真题 / 教材改编 / 中考改编 / 原创题 / 期末卷 / 期中卷 / 月考卷 / 模拟卷（可扩展）
 # 阶段测试卷按实际考试类型标注（期中卷→期中卷、月考卷→月考卷、期末卷→期末卷）
-SOURCE_TAG_HINTS = ["真题", "教材改编", "中考改编", "原创题", "期末卷", "期中卷", "月考卷",
-                    "练习卷", "周测卷", "单元卷", "专题卷", "模拟卷", "案例题"]
+SOURCE_TAG_HINTS = _P["source_tags"]
 
 # 导出/生成必填字段（小节/知识点/来源标签可空或单值）
-REQUIRED_FIELDS = ["id", "册别", "单元", "课", "题型", "难度",
-                   "分值", "来源", "年份", "考区", "答案"]
+REQUIRED_FIELDS = _P["required_fields"]
 
 
 # ---- 功能目录（非题根）----
 # 2026-11-26 目录重排：功能目录名只在此登记一处，脚本一律引用，不再各写字符串。
 # 体例：数字只给功能层（0 模板 / 1 索 / 2 据 / 3 出）；题根与 Inbox 不占号。
-INBOX_DIR = "Inbox-收集"      # 临时落地（待处理的堆，不占号）
-INDEX_DIR = "1-MoC-索引"          # 索引层（MoC 混合式）
-EVIDENCE_DIR = "2-Evidence-依据"       # 依据层：课标原文 / 二手解读·培训·教辅 / 论文原文
-REPORT_DIR = "3-Research-研究"         # 产出层：教材分析 / 考查方向 / 卷考情 / 专题 / 清单 / 案例研究
-TEMPLATE_DIR = "0-Template-模板"  # 能力层：模板 + 导出脚本
+_DIRS = _P["directories"]
+INBOX_DIR = _DIRS["inbox"]      # 临时落地（待处理的堆，不占号）
+INDEX_DIR = _DIRS["index"]          # 索引层（MoC 混合式）
+EVIDENCE_DIR = _DIRS["evidence"]       # 依据层：课标原文 / 二手解读·培训·教辅 / 论文原文
+REPORT_DIR = _DIRS["report"]         # 产出层：教材分析 / 考查方向 / 卷考情 / 专题 / 清单 / 案例研究
+TEMPLATE_DIR = _DIRS["template"]  # 能力层：模板 + 导出脚本 + 本库题库配置
 # 题根中的特例：案例题不按学段分目录、不占数字号，与六卷类别同属题库容器
-CASE_ROOT = "案例学习"
+CASE_ROOT = _DIRS["case_root"]
 
 
 def stage_roots() -> list:
@@ -114,7 +118,7 @@ def stage_roots() -> list:
 # 案例题例外：{vault}/案例学习/{卷名}/{卷名}_{题型}/{序号}.md
 # `is_question_file` 据此判定，避免把 vault 内非题库目录（0-Template-模板、1-MoC-索引、
 # 2-Evidence-依据、3-Research-研究 等）下的同名结构文件误判为题目。
-STAGE_DIR_RE = re.compile(r"^(初中|高中)-")
+STAGE_DIR_RE = re.compile(_P["patterns"]["stage_dir"])
 
 
 class SchemaError(ValueError):
@@ -171,12 +175,12 @@ _METHOD_UNIT_CACHE = None
 # 课名＝方法条目本身（如 `如何从出土文物中获取信息`，**不带任何前缀**）。
 # 权威清单＝BOOK_INDEX「## 初中·学史方法（全六册）」总表；
 # 各册版本节内亦按单元体例列出（`- 学史方法` + 缩进方法条目），两处逐字一致。
-METHOD_UNIT = "学史方法"
+METHOD_UNIT = _P["patterns"]["method_unit"]
 # 活动课（方案A，2026-10-06 定）：词表写作顶格 `第N课 活动课 名称`（教材目录体例，N 接该册
 # 常规课末号顺延）；题目的 **单元** 字段统一写 `活动课`（活动课不属任何常规单元），**课** 写整行。
-ACTIVITY_UNIT = "活动课"
+ACTIVITY_UNIT = _P["patterns"]["activity_unit"]
 # 匹配活动课词表行（顶格）：`第N课 活动课 名称`；兼容历史无编号写法 `活动课 名称`
-_ACTIVITY_LINE_RE = re.compile(r"^ {0,2}- ((?:第[\d一二三四五六七八九十]+课 活动课 .+)|(?:活动课 .+))$")
+_ACTIVITY_LINE_RE = re.compile(_P["patterns"]["activity"])
 # 待核实标记：词表里方法名/子目不确定时尾随 `[?]`（如「如何编写历史剧本[?]」），
 # 解析时一律剥除，**不进入课名白名单**（否则写进题库的课名会带标记）。
 _UNVERIFIED_RE = re.compile(r"\s*\[\?\]\s*$")
@@ -189,11 +193,7 @@ def _strip_unverified(name: str) -> str:
 # 册别 -> 校验用词表版本节（按教材首印定版年份；首用后仅小修订、目录无变化，不建新版词表）
 # 7上/7下 2024 首印定版（2024版）；8上/8下 2025 首印定版（2025版）；9上/9下 2026 首印定版（2026版）
 # 高中册别（纲要/选必/选修）不走版本节，由 GAOZHONG_SECTIONS 整节映射（见下）
-BOOK_INDEX_VERSION = {
-    "7上": "2024版", "7下": "2024版",
-    "8上": "2025版", "8下": "2025版",
-    "9上": "2026版", "9下": "2026版",
-}
+BOOK_INDEX_VERSION = _P["book_index_versions"]
 
 
 def load_book_index() -> dict:
@@ -264,8 +264,8 @@ GAOZHONG_SECTIONS = {
     "选修1 史学入门": "选修1",
     "选修2 史料研读": "选修2",
 }
-_UNIT_RE = re.compile(r"^- ((?:第[0-9一二三四五六七八九十]+单元 .+)|(?:选修[0-9] .+)|(?:学史方法)|(?:活动课))$")  # 单元行；选修以模块名为「单元」，学史方法/活动课为固定单元
-_LESSON_RE = re.compile(r"^ {2,}- ((?:第\d+课 .+?)|(?:专题\d+\.\d+ .+?)|(?:如何.+?))$")  # 课行；选修以课标专题为「课」，学史方法以「如何…」方法条目为「课」
+_UNIT_RE = re.compile(_P["patterns"]["unit"])  # 单元行；选修以模块名为「单元」，学史方法/活动课为固定单元
+_LESSON_RE = re.compile(_P["patterns"]["lesson"])  # 课行；选修以课标专题为「课」，学史方法以「如何…」方法条目为「课」
 _UNIT_CACHE = None
 
 
@@ -634,13 +634,12 @@ DEDUPE_LOG_DIR = ".dedupe"        # 合并日志目录（vault 根下）
 
 # 权威序（判「以谁为准」，数值越小越权威；同级按年份早者优先）
 # 一级：类别目录（中/高考真题 0 > 中/高考模拟 1 > 阶段测试 2）
-AUTHORITY_CATEGORY = {"1中考真题": 0, "1高考真题": 0,
-                      "2中考模拟题": 1, "2高考模拟题": 1, "3阶段测试": 2}
+_AUTH = _P["authority"]
+AUTHORITY_CATEGORY = _AUTH["categories"]
 # 二级：阶段测试卷名细分（期末早于期中/月考）
 # 「四模/五模」须显式列出（2026-10-31 修）：原模式只有 一模/二模/三模，
 # 「2024郑州外国语四模」等卷名落到默认档 9（最次级），会被判得比「二模」还不权威。
-AUTHORITY_PATTERNS = [(0, r"一模|二模|三模|四模|五模|联考|模拟"), (1, r"期末"),
-                      (2, r"期中|月考|单元|阶段")]
+AUTHORITY_PATTERNS = [(int(lv), pat) for lv, pat in _AUTH["patterns"]]
 
 
 def is_question_file(p) -> bool:

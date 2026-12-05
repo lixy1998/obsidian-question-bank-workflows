@@ -6,7 +6,7 @@ summary: 历史题库全流程：单题 md 存题、查重合并、词表校验�
 description: Obsidian 历史题库建设——「每道题一个文件」：正文只放题干/选项/材料，答案与解析藏 YAML frontmatter；并含 `3-Research-研究/` 笔记的属性规范与模板（A 档单题/单卷研究、B 档课·单元·专题·册别报告）。
 triggers: >-
   历史题库、题库搭建、题库维护、录入题库、录入题目/试题、出题、组卷、组卷排版、出一套卷子、BOOK_INDEX、课名词表、题库质量检查、查重、题目重复、一题多卷、去重、试卷排版、成卷版式、图文混排、分析某课考查方向、某课考什么、归纳X课考点、分析某单元考查方向、某单元考什么、单元命题规律、专题分析、跨单元专题、按考察角度出练习、考察角度、某册期末考什么、考试范围分析、哪些课是重点、复习优先级、图片不显示、图片打不开、tiff 转 jpg、图片格式巡检、出卷丢图、wikilink 粘贴图、图片引用规范、试题研究笔记、笔记属性、试题报告模板、链接断了、断链、引用失效、给报告加链接、引用题目、id 写法不统一、id 规范化、属性面板改完变标量、考区多值、全国卷考区、考区怎么标、本校考试卷登记、这题考过几次、这题被哪次考试用过、出卷去重、撤销组卷登记。
-version: 1.47.2
+version: 1.48.0
 license: CC BY-NC-SA 4.0
 author: 教历史的史知行
 ---
@@ -48,7 +48,8 @@ author: 教历史的史知行
 | **考查方向分析**（某课/某单元考什么、命题规律；**专题跨单元分析**如「文明的多元发展」；**按考察角度出练习**；**跨课/跨单元题按对象节选**） | `workflow/04-angle-analysis.md` |
 | **册别/学段考试范围分析**（某册期末考什么、复习优先级、学困生提分） | `workflow/05-range-analysis.md` |
 | **学史方法标注 / 漏标反查**（某题是否属「学史方法」、主考还是兼涉、如何判断） | `references/学史方法正文.md`（各方法步骤与示范锚点＋两档纳入口径） |
-| 分析对照基线（洛阳各册实测结论、分值口径） | `references/分析基线-洛阳.md` |
+| 分析对照基线（本考区各册实测结论、分值口径）、**专题受控定义** | `{vault}/3-Research-研究/_分析基线/`（**随库走**，不入 skill） |
+| **换考区 / 换学段 / 改枚举·目录·正则·权威序 / 改了配置却不生效** | `scripts/qb_profile.py --show`（来源）→ `--validate`（校验）→ `--sync`（播种）；配置在 `{vault}/0-Template-模板/题库配置/` |
 
 - **未检测到初始化**（`<skill>/scripts/skill_config.json` 无有效 vault 且无 `TNOTE_VAULT`）→ 先读 `workflow/00-init.md`，再回到对应流程文件
 - 各流程文件自带**该环节专属铁律与陷阱**，跟随所在文件执行
@@ -69,6 +70,7 @@ author: 教历史的史知行
 | 脚本 | 用途 | 何时用 |
 |---|---|---|
 | `qb_schema.py` | 公共模块：受控词表（BOOK_INDEX 课名+单元层级+学史方法+高中选修专题）、路径规则、字段校验、`split_frontmatter`、权威序、`is_question_file`、惰性 `VAULT` | 写任何脚本/改字段规则前先看它；报「课名不在词表」「册别非法」时改的是它的词表解析 |
+| `qb_profile.py` | **库内口径配置层**：内置默认 + 库内 `0-Template-模板/题库配置/{profile,regions}.md` 覆盖；`.md` 取首个 `yaml` 块（兼容 `.yaml`）；映射深合并、列表整体替换；`--show`（生效来源）/`--validate`（严格校验，退出码 4）/`--check`（比对 seed 三态）/`--sync`（播种，不覆盖）/`--dump-defaults` | **换考区、换学段、改枚举/目录/正则/权威序时**；报「配置...」时先跑 `--show` 看来源 |
 | `qb_bootstrap.py` | 启动引导：依赖预检（缺包→中文提示，退出码 3）、管道输出强制 UTF-8、`resolve_vault()` / `require_vault()` 唯一 vault 定位入口（--vault > `TNOTE_VAULT` > skill_config.json） | 脚本报「缺少 Python 依赖」或「未配置题库库」时，看它的提示；**新增脚本按骨架写**：入口首行 `bootstrap()` → 自行校验参数 → `require_vault(args.vault)` 取库路径。⚠ 两条硬规矩：① **取库路径必须用 `require_vault()`**，别写 `bootstrap(vault=…)`（默认 `want_vault=False` 返回 `None` → `Path(None)` 报错）；② **`require_vault` 必须排在参数校验之后**，否则未配置 vault 的环境下「字段不在白名单」这类参数报错会先被 `exit=2` 盖掉 |
 | `setup.py` | 首次配置引导：写入 vault + 建库（六类别目录 + 复制模板） | 首次使用、或换机器后脚本报「未配置题库库」（见 `workflow/00-init.md`） |
 | `gen_problem.py` | JSON → 单题 md（支持 `--csv` / `--dry-run` / `--force`）。**`--force` 遇「一题多卷」合并态默认保留 `id`/`来源`/`解析`**（只刷新其余字段与正文），要连合并态一起丢弃须显式 `--allow-merged` | 已备好录入 JSON，要生成单题 md 时（录入流程第 2 步）。⚠ **改过题后重跑 `--force` 是安全的**：不会把已归档的别名 id 抹掉 |
@@ -106,7 +108,9 @@ author: 教历史的史知行
 | 题库库（Obsidian vault） | `{vault}/{学段}-{序号类别}/{卷名}/{卷名}_{题型}/{序号}.md`（如 `{vault}/初中-1中考真题/2026河南中考/…`；**序号＝原卷面题号，两位补零**，合卷可跳跃不连续；**一卷内含多课、题号每课重排时**改用四位定长「课次＋题号」（`0101`＝第1课第1题）——规则见 `references/fields.md`「目录规则」；类别枚举见下） |
 | 归档区（一题多卷别名题） | `{vault}/.trash/<原相对路径>`——归档落点＝**库内 Obsidian 回收站**（需 `trashOption: local`），面板内可一键还原到原位；点开头故不被索引，不参与检索/组卷/统计，其 wikilink 一律改指主卷。⚠ 清空回收站即失去该留痕（**还原原卷的正源是原卷 PDF 存档**） |
 | 脚本（本 skill 内） | `<skill>/scripts/`（清单见下「脚本清单」；公共模块与引导见 `qb_schema.py` / `qb_bootstrap.py`） |
-| 课名词表（本 skill 内） | `<skill>/scripts/BOOK_INDEX.md`（唯一权威，随 skill 分发） |
+| 课名词表（本 skill 内） | `<skill>/scripts/BOOK_INDEX.md`（唯一权威，随 skill 分发；统编教材全国统一，不入库） |
+| **题库配置（随库走）** | `{vault}/0-Template-模板/题库配置/profile.md`（结构口径：学段/册别/题型/枚举/目录/正则/权威序/难度）、`regions.md`（考区与地名）——**库内为权威**，缺省回落 skill 内置默认；`scripts/qb_profile.py --show` 查来源、`--validate` 严格校验、`--sync` 播种、`--check` 比对 seed |
+| **分析基线（随库走）** | `{vault}/3-Research-研究/_分析基线/`（`分析基线-洛阳.md`、`专题定义-河南中考14专题.md`）——换考区即换文件，skill 不动 |
 | 模板（本 skill 内） | `<skill>/templates/`：`历史试题模板.md`（单题）／`试题研究笔记.md`（A 档·单题/单卷研究）／`试题报告笔记.md`（B 档·课单元专题册别报告）／**`组卷清单.yaml`（组卷清单模板：题目引用 + 分值/来源/角度/选项序/括号/小问分值）**；初始化时三份 md 模板复制到 `{vault}/0-Template-模板/` |
 | 测试（本 skill 内） | `<skill>/tests/test_qb.py`——离线回归（临时题库自建，不碰真库）：`python tests/test_qb.py`；覆盖词表/字段纯函数、题目文件判定、录入→校验→出卷→反查全链路、脚本可用性 |
 | 本机配置（本 skill 内） | `<skill>/scripts/skill_config.json`（`{"vault": "..."}`；**已入 .gitignore，不随仓库发布**） |
@@ -165,7 +169,8 @@ YAML 字段：id/册别/单元/课/小节/知识点/核心素养/素养层次水
 - `workflow/05-range-analysis.md` — 流程五 册别/学段考试范围分析（范围判定、课次热度三梯队、材料题主线、学困生提分方案六节输出），含范围分析陷阱
 - `tests/test_qb.py` — 离线回归测试（临时题库自建，不碰真库）：`python tests/test_qb.py`
 - `requirements.txt` — Python 依赖声明（核心 pyyaml + 可选 docx/pymupdf/numpy/cv2/Pillow）
-- `references/分析基线-洛阳.md` — 实测对照基线（洛阳9上期末课次热度/卷面结构/分值口径、单课侧基线），分析时先比对基线
+- `{vault}/3-Research-研究/_分析基线/` — **随库走**：`分析基线-洛阳.md`（本考区实测结论、分值口径，分析前先比对）、`专题定义-河南中考14专题.md`（专题受控定义）。换考区即换文件，skill 不动
+- `{vault}/0-Template-模板/题库配置/` — **随库走**：`profile.md`（结构口径：学段/册别/题型/枚举/目录/正则/权威序/难度）、`regions.md`（考区与地名）。`scripts/qb_profile.py --show` 查生效来源、`--validate` 严格校验、`--sync` 播种、`--check` 比对 seed
 - `references/fields.md` — 字段详解 + JSON 模板（选择题/材料题/论述题）+ 目录规则 + 卷名命名约定
 - `references/book_index.md` — BOOK_INDEX 结构与维护、9上9下核实状态
 - `references/学史方法正文.md` — **新教材「学史方法」栏目正文要点**（各方法带编号步骤＋示范锚点课；含**主考／兼涉两档纳入口径**与「载体型不纳入」判据；用于学史方法标注与漏标反查）
