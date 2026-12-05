@@ -1111,6 +1111,9 @@ class TestReadmeTree(unittest.TestCase):
     # 本机文件：README 树里列出（帮用户知道它在哪），但**已 gitignore**，
     # 因此新克隆的仓库里合法地不存在——校验「树→磁盘」时豁免。
     LOCAL_ONLY = {"skill_config.json"}
+    # 仓库专属（仅 GitHub 工作副本有；技能实体目录 `~/.agents/skills/…` 不含 CI）——
+    # 两侧都跑测试时不得因此报「树里有、磁盘没有」。
+    REPO_ONLY = {".github", "workflows", "skillhub-publish.yml"}
 
     def _tree_entries(self):
         text = self.README.read_text(encoding="utf-8")
@@ -1140,6 +1143,8 @@ class TestReadmeTree(unittest.TestCase):
             name = e.rstrip("/")
             if name in self.LOCAL_ONLY:
                 continue                     # 本机文件，未初始化时不存在属正常
+            if name in self.REPO_ONLY:
+                continue                     # 仓库专属（CI 配置），技能实体目录没有属正常
             pool = dirs if e.endswith("/") else leaves
             if name not in pool:
                 missing.append(e)
