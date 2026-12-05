@@ -27,7 +27,7 @@
 ## 目录结构
 
 ```
-Obsidian历史题库搭建与组卷/         
+Obsidian历史题库搭建与组卷/
 ├── SKILL.md                      # 技能主文档（按场景分文件加载的入口）
 ├── README.md                     # 本文件
 ├── requirements.txt              # Python 依赖（核心 pyyaml + 可选 docx/pymupdf/numpy/cv2/Pillow）
