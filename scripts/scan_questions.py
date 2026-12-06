@@ -30,7 +30,7 @@ from qb_bootstrap import bootstrap, require_vault
 import qb_profile
 from qb_schema import (BOOKS, DIFFICULTIES, REQUIRED_FIELDS, TYPES,
                        TYPE_ALIASES,
-                       SchemaError, as_list, is_question_file,
+                       SchemaError, as_list, is_question_file, merge_note_status,
                        split_frontmatter, stage_roots, validate_lesson,
                        load_lesson_units, load_method_names)
 
@@ -212,6 +212,7 @@ def scan(roots, only_vol: str = None):
     old_ks_count = 0  # 关键能力仍为徐奉先旧格式的题数（提示级，不计入 problems）
     yaml_errors = []  # [(rel, 单行提示)] frontmatter 语法非法的文件（问题级，阻断，单列成节）
     merged = []       # [(rel, 主卷 id, [别名 id, ...]), ...] 一题多卷题
+    note_hits = []    # [(rel, 主卷 id, 状态)] 合并备注质量（提示级，2026-12-06）
     area_counter = Counter()  # 考区取值计数（供相似值检测）
     primary_ids = {}  # 主卷 id -> rel（用于别名交叉校验）
     locator_hits = []  # 定位字段提示：[rel, 缺单元 set, 缺册别 set]（提示级，不计入 problems）
@@ -263,6 +264,13 @@ def scan(roots, only_vol: str = None):
                 problems.append(f"[id列表内重复 {qid}] {rel}")
             if len(ids) > 1:
                 merged.append((rel, ids[0], ids[1:]))
+                # 合并备注质量（提示级）：录入/合并时即暴露，免得只靠专门体检才发现
+                for ln in str(fm.get("解析") or "").splitlines():
+                    if "【一题多卷】" in ln:
+                        st = merge_note_status(ln)
+                        if st in ("vague", "none"):
+                            note_hits.append((rel, ids[0], st))
+                            break
             if ids:
                 primary_ids.setdefault(ids[0], rel)
             # 枚举（册别支持多值，逐项校验）
@@ -380,7 +388,7 @@ def scan(roots, only_vol: str = None):
     stats["一题多卷::多值id题数"] = len(merged)
     area_hits = area_similar_hits(area_counter)
     return (total, stats, problems, old_ks_count, merged, locator_hits, pair_hits, area_hits,
-            yaml_errors)
+            yaml_errors, note_hits)
 
 
 def main():
@@ -401,7 +409,7 @@ def main():
         return
 
     (total, stats, problems, old_ks_count, merged, locator_hits, pair_hits, area_hits,
-     yaml_errors) = scan(roots, args.卷)
+     yaml_errors, note_hits) = scan(roots, args.卷)
 
     if args.json:
         print(json.dumps({"total": total, "stats": dict(stats),
@@ -414,7 +422,9 @@ def main():
                           "area_hits": [{"值A": a, "次数A": ca, "值B": b, "次数B": cb, "原因": reason}
                                         for a, ca, b, cb, reason in area_hits],
                           "merged": [{"文件": str(r), "主卷id": pid, "别名id": al}
-                                     for r, pid, al in merged]},
+                                     for r, pid, al in merged],
+                          "note_hits": [{"文件": str(r), "主卷id": pid, "状态": st}
+                                        for r, pid, st in note_hits]},
                          ensure_ascii=False, indent=2))
         # 与文本模式口径一致：有问题就以退出码 1 阻断。
         # （只在文本模式阻断的话，凡是拿 `--json` 当判据的流水线都会放过坏数据）
@@ -425,6 +435,15 @@ def main():
     print(f"题目总数：{total}")
     if merged:
         print(f"一题多卷：{len(merged)} 题含别名 id（多卷收录同一题，已归档别名题）")
+    if note_hits:
+        print(f"\nℹ 合并备注提示：{len(note_hits)} 题的「一题多卷」备注只写了「有变化」、"
+              f"未写「变成什么」（提示级，未计入问题）")
+        for rel, pid, st in note_hits[:8]:
+            print(f"  {rel}：{pid}（{'写「差异：无」' if st == 'none' else '笼统'}）")
+        if len(note_hits) > 8:
+            print(f"  …另有 {len(note_hits) - 8} 题（--json 可看全量）")
+        print("  → 详见 `python scripts/dedupe_questions.py --check-notes`；"
+              "有归档件的可 `--regen-notes` 重算（规范见 references/fields.md「合并备注写法」）")
     for k in ("册别", "题型", "难度", "考区", "来源", "核心素养", "素养层次水平", "关键能力"):
         items = [(suffix, c) for key, c in stats.items() if key.startswith(f"{k}::")
                  for suffix in [key.split("::", 1)[1]]]

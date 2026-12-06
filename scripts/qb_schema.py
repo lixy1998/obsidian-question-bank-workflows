@@ -749,3 +749,32 @@ def source_pairs(rec: dict) -> list:
     """
     src = as_list(rec.get("来源"))
     return [(src[i], src[i + 1] if i + 1 < len(src) else "") for i in range(0, len(src), 2)]
+
+
+# ---------------- 一题多卷备注（合并备注写法的判据，2026-12-06）----------------
+# 权威判据放公共模块：dedupe_questions.py（生成/体检）与 scan_questions.py（录入时提示）共用，
+# 避免两处正则漂移。规范见 references/fields.md「合并备注写法」。
+
+MERGE_NOTE_RE = re.compile(
+    r"^\s*(?:解析:\s*['\"]\s*)?>\s*【一题多卷】另见《(?P<id>[^》]+)》(?P<rest>.*)$", re.M)
+MERGE_NOTE_VAGUE = ("选项有增删/替换", "题干文字有差异", "选项顺序不同")
+
+
+def merge_note_status(line: str) -> str:
+    """判定一条「一题多卷」备注的质量 → ok / vague / none / unverifiable。
+
+    `unverifiable` = 已明确标注「待核／待查原卷」（别名件已从回收站清除），
+    属**已披露的缺口**，不计为笼统；但只写「待核」而无任何事实的仍判 `vague`。
+    """
+    body = line.split("》", 1)[-1]
+    if re.search(r"差异：\s*无\s*[）)]?\s*$", body) or re.search(r"差异：\s*无\s*[）)]", body):
+        return "none"
+    vague = any(k in body for k in MERGE_NOTE_VAGUE)
+    if "答案不同" in body and not re.search(r"答案不同[（(][^）)]{0,12}→", body):
+        vague = True
+    if vague:
+        if re.search(r"待核|待查原卷", body):
+            return "unverifiable"
+        if not re.search(r"[「『“\"]", body):
+            return "vague"
+    return "ok"

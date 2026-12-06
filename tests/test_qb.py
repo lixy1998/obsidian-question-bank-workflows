@@ -685,6 +685,45 @@ class TestDedupe合并备注(TempVaultMixin, unittest.TestCase):
         self.assertNotIn("选项有增删/替换", fm)
 
 
+class Test备注提示与命题说明收录(TempVaultMixin, unittest.TestCase):
+    """① scan 录入时即提示笼统备注（提示级不阻断）；② 命题说明第五部分列出多卷收录。
+
+    两处都把「合并备注」暴露在各自的使用场景里：日常 scan 不必等专门体检，
+    命题说明（内部资料）能看出哪些题另有他卷收录——但都不把备注掺进「解析」正文。
+    """
+
+    def _merged_hit(self):
+        f = self.make_question(序号="08", 卷名="2026测试真题卷", 类别="1中考真题",
+                               来源=["2026测试真题卷", "真题"])
+        txt = f.read_text(encoding="utf-8")
+        txt = txt.replace("id: [2026测试真题卷-08]",
+                          "id: [2026测试真题卷-08, 2026测试月考卷-05]")
+        txt = txt.replace("解析: 测试用解析。",
+                          "解析: 测试用解析。\n  > 【一题多卷】另见《2026测试月考卷-05》"
+                          "（差异：选项有增删/替换）")
+        f.write_text(txt, encoding="utf-8")
+        return f
+
+    def test_scan_提示笼统备注且不阻断(self):
+        self._merged_hit()
+        r = self.run_cli("scan_questions.py", expect=0)
+        self.assertIn("合并备注提示", r.stdout, "scan 未提示笼统备注：\n%s" % r.stdout[-600:])
+        self.assertIn("2026测试真题卷-08", r.stdout)
+        self.assertIn("--check-notes", r.stdout, "提示未给出下一步命令")
+
+    def test_命题说明列出多卷收录(self):
+        self._merged_hit()
+        man = self.vault / "_清单.yaml"
+        man.write_text("卷名: 临时验证卷\n题目:\n  - 2026测试真题卷-08\n", encoding="utf-8")
+        out = self.vault / "验证_命题说明.md"
+        self.run_cli("export_student_paper.py", "--清单", str(man), "--模式", "命题说明",
+                     "--输出", str(out), expect=0)
+        txt = out.read_text(encoding="utf-8")
+        self.assertIn("多卷收录", txt, "命题说明未列多卷收录：\n%s" % txt[-600:])
+        self.assertIn("第 1 题", txt)
+        self.assertNotIn("【一题多卷】", txt, "合并备注混进了命题说明正文")
+
+
 class TestDedupe权威序(TempVaultMixin, unittest.TestCase):
     """一题多卷的合并方向必须服从权威序（真题 > 模拟 > 阶段测试，同级年份早者优先）。
 

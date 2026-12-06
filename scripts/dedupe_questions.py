@@ -45,10 +45,10 @@ from hashlib import sha1
 from pathlib import Path
 
 from qb_bootstrap import bootstrap, require_vault
-from qb_schema import (ARCHIVE_ROOT, DEDUPE_LOG_DIR,
-                       LEGACY_ARCHIVE_ROOTS, _yaml_scalar, as_list,
+from qb_schema import (ARCHIVE_ROOT, DEDUPE_LOG_DIR, MERGE_NOTE_RE,
+                       MERGE_NOTE_VAGUE, LEGACY_ARCHIVE_ROOTS, _yaml_scalar, as_list,
                        authority_inverted, authority_key, dump_yaml,
-                       is_question_file, norm_for_dedupe, source_pairs,
+                       is_question_file, merge_note_status, norm_for_dedupe, source_pairs,
                        split_frontmatter, stage_roots, strip_comments)
 
 # 合并时取并集的字段（主题在前）
@@ -665,31 +665,11 @@ def cmd_check_authority(args) -> None:
 
 
 # ---------------- 合并备注体检 / 重建（2026-12-06 新增）----------------
-
-NOTE_LINE_RE = re.compile(r"^\s*>\s*【一题多卷】另见《(?P<id>[^》]+)》(?P<rest>.*)$", re.M)
-# 笼统词：只说明「有变化」而没说「变成什么」，一律视为不合格（规范见 fields.md「合并备注写法」）
-VAGUE_TERMS = ("选项有增删/替换", "题干文字有差异", "选项顺序不同")
-
-
-def note_status(line: str) -> str:
-    """判定一条「一题多卷」备注的质量 → ok / vague / none / unverifiable。
-
-    `unverifiable` = 已明确标注「待核／待查原卷」且别名件确实不在库（回收站清空）。
-    它与 `vague` 的区别是**诚实**：不假装写清了，而是把缺口交代出来，故不计入失败。
-    """
-    body = line.split("》", 1)[-1]
-    if re.search(r"差异：\s*无\s*[）)]?\s*$", body) or re.search(r"差异：\s*无\s*[）)]", body):
-        return "none"
-    vague = any(k in body for k in VAGUE_TERMS)
-    if "答案不同" in body and not re.search(r"答案不同[（(][^）)]{0,12}→", body):
-        vague = True
-    if vague:
-        if re.search(r"待核|待查原卷", body):
-            return "unverifiable"
-        # 已引原文（「」/“”/""）即视为已具体化，哪怕仍带类别词（人工补充在同一条内）
-        if not re.search(r"[「『“\"]", body):
-            return "vague"
-    return "ok"
+# 判据（正则 + 四态）已上收 qb_schema，与 scan_questions 的录入时提示同源，
+# 避免两处正则漂移。规范见 references/fields.md「合并备注写法」。
+NOTE_LINE_RE = MERGE_NOTE_RE
+VAGUE_TERMS = MERGE_NOTE_VAGUE
+note_status = merge_note_status
 
 
 def iter_merged_notes():
@@ -775,6 +755,12 @@ def cmd_regen_notes(args) -> None:
     for r in rows:
         for line, status, aid in r["notes"]:
             if status == "ok" and not args.全部:
+                continue
+            if "解析:" in line:
+                # 极端形态：整条备注被写进单引号标量（`解析: '> 【一题多卷】…'`）。
+                # 就地替换会带走/丢掉闭引号、破坏 YAML ⇒ 不自动改，交人工改块状。
+                skipped.append((r, aid, "解析字段为单引号标量（备注即全部内容），"
+                                         "须人工改为块状后重跑"))
                 continue
             hit = arch.get(aid)
             if not hit:

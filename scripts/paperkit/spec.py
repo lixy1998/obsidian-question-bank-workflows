@@ -354,6 +354,15 @@ def spec_lines(man: dict, recs: list) -> list:
     if changed:
         items.append("分值调整：第 " + "、".join(str(i) for i, _ in changed)
                      + " 题的卷面分值与原题不同（按本卷总分结构统一赋分），设问文字未作改动。")
+    # 多卷收录（2026-12-06）：命题说明是内部资料，读者需知道「这题别的卷也考过」；
+    # 本题卷面即题库主卷版本，卷面文字与他卷的差异留在题库「解析」的合并备注里，不在此展开。
+    multi = [(i, r) for i, r in enumerate(recs, 1)
+             if len([x for x in as_list(r["fm"].get("id")) if str(x).strip()]) > 1]
+    if multi:
+        nos = "、".join(str(i) for i, _ in multi[:12])
+        more = f" 等 {len(multi)}" if len(multi) > 12 else ""
+        items.append(f"多卷收录：第 {nos}{more} 题另被其他卷收录——题库按「一题多卷」只存一份"
+                     f"（卷面取权威版本），与他卷的文字差异记在该题「解析」的合并备注中。")
     moved = [(i, r) for i, r in enumerate(recs, 1) if r.get("选项序")]
     if moved:
         parts = []
