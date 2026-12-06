@@ -575,6 +575,116 @@ class TestEndToEnd(TempVaultMixin, unittest.TestCase):
         self.assertIn("题目总数：1", r2.stdout.replace(" ", ""), "坏文件不应计入题目总数")
 
 
+class TestDedupe合并备注(TempVaultMixin, unittest.TestCase):
+    """合并备注必须写明「具体改了什么」（2026-12-06 用户裁定，范式见 2024安徽高考-14）。
+
+    旧实现的 diff_note 只输出类别词（「选项有增删/替换」「题干文字有差异」），
+    读者无从判断改了哪一项、改成什么，也无法核验——现要求逐项引原文；
+    非选择题按小问列设问/分值，答案按要点或评分量表说明。
+    """
+
+    BASE_OPTS = ["甲项表述", "乙项表述", "丙项表述", "丁项表述"]
+
+    def _pair(self, t_opts=None, a_opts=None, t_ans="C", a_ans="C",
+              t_stem=None, a_stem=None, **alias_over):
+        """主题（真题卷 3 分/易）与别名（月考卷 1 分/中）：题面可分别指定。"""
+        t_kw = {"选项": t_opts or self.BASE_OPTS, "答案": t_ans, "分值": 3, "难度": "易"}
+        a_kw = {"选项": a_opts or self.BASE_OPTS, "答案": a_ans, "分值": 1, "难度": "中"}
+        if t_stem:
+            t_kw["题干"] = t_stem
+        if a_stem:
+            a_kw["题干"] = a_stem
+        a_kw.update(alias_over)
+        theme = self.make_question(序号="14", 卷名="2026测试真题卷", 类别="1中考真题",
+                                   来源=["2026测试真题卷", "真题"], **t_kw)
+        alias = self.make_question(序号="03", 卷名="2026测试月考卷", 类别="3阶段测试",
+                                   来源=["2026测试月考卷", "月考卷"], **a_kw)
+        return theme, alias
+
+    def test_选项替换写明原文(self):
+        theme, alias = self._pair(
+            a_opts=["甲项表述", "资本主义世界市场的最终形成", "丙项表述", "丁项表述"])
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("选项B「乙项表述」→「资本主义世界市场的最终形成」", fm,
+                      "未写明被替换选项的具体原文：\n%s" % fm)
+        self.assertIn("分值 3→1", fm, "分值差异未写明")
+        self.assertIn("难度 易→中", fm, "难度差异未写明")
+        self.assertNotIn("选项有增删/替换", fm, "仍残留笼统表述")
+
+    def test_选项换序给字母映射(self):
+        theme, alias = self._pair(
+            a_opts=["丙项表述", "甲项表述", "乙项表述", "丁项表述"], a_ans="B")
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertRegex(fm, r"选项仅换序（该卷 A→[ABCD]、B→[ABCD]、C→[ABCD]）",
+                         "未给出该卷与原卷的字母映射：\n%s" % fm)
+        self.assertIn("答案 C→B", fm, "答案变化未写明")
+
+    def test_题干改写给差异片段(self):
+        base = "司母戊鼎是迄今世界上出土的最重的青铜器，它主要反映了（　　）"
+        theme, alias = self._pair(t_stem=base, a_stem=base.replace("最重", "最重大"))
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("题干", fm)
+        self.assertIn("大", fm, "题干差异未指出具体字：\n%s" % fm)
+        self.assertNotIn("题干文字有差异", fm, "仍残留笼统表述")
+
+    def test_默认备注形状(self):
+        """完全同题时也要给出可核验断言，不得只写「差异：无」。"""
+        theme, alias = self._pair()
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("题面逐字相同", fm, "同题未给出可核验的同题断言：\n%s" % fm)
+        self.assertNotIn("差异：无", fm)
+
+    def test_check_notes_拦下笼统备注(self):
+        f = self.make_question(序号="08", 卷名="2026测试真题卷", 类别="1中考真题",
+                               来源=["2026测试真题卷", "真题"])
+        txt = f.read_text(encoding="utf-8")
+        txt = txt.replace("id: [2026测试真题卷-08]",
+                          "id: [2026测试真题卷-08, 2026测试月考卷-05]")
+        txt = txt.replace("解析: 测试用解析。",
+                          "解析: 测试用解析。\n  > 【一题多卷】另见《2026测试月考卷-05》"
+                          "（差异：选项有增删/替换）")
+        f.write_text(txt, encoding="utf-8")
+        r = self.run_cli("dedupe_questions.py", "--check-notes", expect=1)
+        self.assertIn("笼统", r.stdout)
+        self.assertIn("2026测试月考卷-05", r.stdout)
+
+    def test_regen_notes_按归档件重算(self):
+        theme = self.make_question(序号="14", 卷名="2026测试真题卷", 类别="1中考真题",
+                                   来源=["2026测试真题卷", "真题"], 分值=3,
+                                   选项=["甲项表述", "乙项表述", "丙项表述", "丁项表述"])
+        # 手工造归档件：选项 B 不同
+        arch = (self.vault / ".trash" / "初中-3阶段测试" / "2026测试月考卷"
+                / "2026测试月考卷_选择题")
+        arch.mkdir(parents=True, exist_ok=True)
+        (arch / "03.md").write_text(
+            "---\nid: [2026测试月考卷-03]\n题型: 选择题\n难度: 易\n分值: 1\n答案: A\n---\n\n"
+            "司母戊鼎是迄今世界上出土的最重的青铜器，它主要反映了(　　)\n"
+            "(A) 甲项表述  (B) 资本主义世界市场的最终形成  (C) 丙项表述  (D) 丁项表述\n",
+            encoding="utf-8")
+        txt = theme.read_text(encoding="utf-8")
+        txt = txt.replace("id: [2026测试真题卷-14]",
+                          "id: [2026测试真题卷-14, 2026测试月考卷-03]")
+        txt = txt.replace("解析: 测试用解析。",
+                          "解析: 测试用解析。\n  > 【一题多卷】另见《2026测试月考卷-03》"
+                          "（差异：选项有增删/替换）")
+        theme.write_text(txt, encoding="utf-8")
+
+        self.run_cli("dedupe_questions.py", "--regen-notes", "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("选项B「乙项表述」→「资本主义世界市场的最终形成」", fm,
+                      "重算未写出具体选项原文：\n%s" % fm)
+        self.assertIn("分值 3→1", fm)
+        self.assertNotIn("选项有增删/替换", fm)
+
+
 class TestDedupe权威序(TempVaultMixin, unittest.TestCase):
     """一题多卷的合并方向必须服从权威序（真题 > 模拟 > 阶段测试，同级年份早者优先）。
 

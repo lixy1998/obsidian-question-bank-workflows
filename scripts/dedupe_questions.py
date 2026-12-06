@@ -33,10 +33,12 @@
     `check_note_links.py --fix --apply` 改指主卷（2026-11-05 定）
 """
 import argparse
+import difflib
 import json
 import re
 import shutil
 import sys
+import tempfile
 from collections import defaultdict
 from datetime import date
 from hashlib import sha1
@@ -114,9 +116,10 @@ def grams(text: str, n: int = 3) -> set:
 
 
 def sig_of(fm: dict, body: str) -> dict:
-    """由题目 fm+正文生成比对签名（题干/选项/三层指纹），供 diff_note 等复用。"""
+    """由题目 fm+正文生成比对签名（题干/选项/正文/三层指纹），供 diff_note 等复用。"""
     stem, opts = split_stem_options(fm, body)
-    return {"fm": fm, "stem": stem, "opts": opts, **fingerprints(stem, opts, body)}
+    return {"fm": fm, "stem": stem, "opts": opts, "body": body,
+            **fingerprints(stem, opts, body)}
 
 
 def jaccard(a: set, b: set) -> float:
@@ -173,7 +176,232 @@ def iter_questions(only_vol: str = None) -> list:
 
 
 def diff_note(theme: dict, alias: dict) -> str:
-    """生成主题 vs 别名 的差异描述（供写入主题「解析」备注）。"""
+    """生成主题 vs 别名 的**精确**差异描述（供写入主题「解析」备注）。
+
+    2026-12-06 改：旧实现只输出类别词（「选项有增删/替换」「题干文字有差异」），
+    读者无法据以判断到底改了什么，也无法核验；现改为**逐项引原文**的事实清单：
+    元数据（分值/难度）｜选项逐项原文｜仅换序时给字母映射｜题干差异片段｜
+    答案字母及正确项原文；非选择题按**小问**列设问/分值/材料图数/答案要点增删。
+
+    比对前统一归一化（图片→[图]、表格→[表]、全角标点→半角、去空白），
+    以滤掉「HTML 表 vs md 表」「弯直引号」这类排版噪音；仅标点差异不报。
+    """
+    t, a = theme, alias
+    tfm, afm = t.get("fm") or {}, a.get("fm") or {}
+    meta, segs = [], []          # meta=赋分/难度；segs=题面（题干/选项/设问/答案）
+
+    # —— 元数据（保留主题值，差异必须写明）——
+    for f in ("分值", "难度"):
+        tv, av = str(tfm.get(f) or "").strip(), str(afm.get(f) or "").strip()
+        if tv and av and tv != av:
+            meta.append(f"{f} {tv}→{av}")
+
+    to, ao = _opts_map(t.get("opts") or []), _opts_map(a.get("opts") or [])
+    ta, aa = str(tfm.get("答案") or "").strip(), str(afm.get("答案") or "").strip()
+
+    if to and ao:
+        # —— 选择题：选项逐项 ——
+        if len(to) != len(ao):
+            segs.append(f"选项数 {len(to)}→{len(ao)}")
+        changed = [(k, to[k], ao[k]) for k in to if k in ao and _flat(to[k]) != _flat(ao[k])]
+        if changed:
+            same_set = (len(to) == len(ao)
+                        and sorted(_flat(v) for v in to.values()) == sorted(_flat(v) for v in ao.values()))
+            if same_set:
+                mp = "、".join(
+                    f"{k}→{next((x for x in ao if _flat(ao[x]) == _flat(to[k])), '?')}"
+                    for k in sorted(to)
+                    if _flat(ao.get(k, "")) != _flat(to[k]))
+                segs.append(f"选项仅换序（该卷 {mp}）")
+            else:
+                for k, t1, a1 in changed:
+                    segs.append(f"选项{k}「{_clip(t1)}」→「{_clip(a1)}」")
+        # —— 答案字母（字母同而正确项表述变也要说）——
+        if ta != aa:
+            segs.append(f"答案 {ta or '—'}→{aa or '—'}")
+        elif ta and ta in to and _flat(to.get(ta, "")) != _flat(ao.get(ta, "")):
+            segs.append(f"答案同 {ta}，但该项表述不同")
+        # —— 题干（选择题必须有这一项，否则「只改题干」会被漏报）——
+        d = _delta(t.get("stem") or "", a.get("stem") or "")
+        if d:
+            segs.append(f"题干{d}")
+    else:
+        # —— 非选择题：按小问 ——
+        tsub, asub = _subs_of(t.get("body") or ""), _subs_of(a.get("body") or "")
+        for k in sorted(set(tsub) | set(asub), key=lambda x: (len(x), x)):
+            if k not in asub:
+                segs.append(f"小问({k})该卷无")
+            elif k not in tsub:
+                segs.append(f"小问({k})该卷另设「{_clip(asub[k][0], 24)}」")
+            else:
+                d = _delta(tsub[k][0], asub[k][0])
+                if d:
+                    segs.append(f"小问({k})设问{d}")
+                if tsub[k][1] != asub[k][1]:
+                    segs.append(f"小问({k})分值 {tsub[k][1] or '未印'}→{asub[k][1] or '未印'}")
+        ti, ai = _media_count(t.get("body") or ""), _media_count(a.get("body") or "")
+        if ti != ai:
+            segs.append(f"材料图 {ti}→{ai} 张")
+        tt, at = _table_count(t.get("body") or ""), _table_count(a.get("body") or "")
+        if tt != at:
+            segs.append(f"材料表 {tt}→{at} 处")
+        d = _delta(t.get("stem") or "", a.get("stem") or "")
+        if d:
+            segs.append(f"题干/材料{d}")
+        if ta != aa:
+            add, drop = _ans_delta(ta, aa)
+            # 评分标准/分层赋分属「量表差异」而非「答案要点差异」——不逐条引，避免刷屏
+            # （论述题必然用评分量表，直接归入此类）
+            score_like = add + drop
+            grade = re.compile(r"[一二三四五]等|分[）)]|[（(]\d+[~-]\d+分|评分|分档")
+            if str(tfm.get("题型")) == "论述题" or (
+                    score_like and sum(bool(grade.search(x)) for x in score_like) * 2 >= len(score_like)):
+                segs.append("答案按该卷评分量表重写（分层赋分不同）")
+            else:
+                seg = []
+                if drop:
+                    seg.append(f"缺「{_clip(drop[0], 22)}」")
+                if add:
+                    seg.append(f"增「{_clip(add[0], 22)}」")
+                segs.append("答案" + ("、".join(seg) if seg else "表述改写"))
+
+    if not segs:
+        segs.append("题面逐字相同（题干、选项、答案一致）")
+    return "；".join(meta + segs)
+
+
+# ---- 差异描述工具（2026-12-06 新增）----
+
+_FULL2HALF = str.maketrans({
+    "（": "(", "）": ")", "，": ",", "；": ";", "：": ":", "。": ".",
+    "“": '"', "”": '"', "‘": "'", "’": "'", "　": " ", "！": "!", "？": "?",
+})
+_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$|^\s*\|?[\s:|-]{3,}\|?\s*$")
+_MEDIA_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_SUB_RE = re.compile(r"^\s*[（(](\d+)[)）]\s*(.+?)\s*$")
+_SCORE_RE = re.compile(r"[（(](\d+)分[)）]\s*$")
+
+
+def _flat(s: str) -> str:
+    """比对归一化：图片→[图]、表格取其**单元格文字**（抹平 md/HTML 形态）、
+    全角标点→半角、去空白。
+
+    ⚠ 不能把整张表压成 `[表]`：那样「无人做战艇→无人作战艇」这类表内实质改动会被吞掉
+    （2026-12-06 实测 2025许昌一模-23）。
+    """
+    s = _MEDIA_RE.sub("[图]", s or "")
+    # HTML 表：</td></tr> 视作分隔，再剥标签
+    s = re.sub(r"<table[\s\S]*?</table>",
+               lambda m: re.sub(r"<[^>]+>", " ", re.sub(r"</t[dh]>", "|", m.group(0), flags=re.I)),
+               s, flags=re.I)
+    out = []
+    for ln in s.splitlines():
+        if re.match(r"^\s*\|?[\s:|-]{3,}\|?\s*$", ln) and "-" in ln:
+            continue                      # md 表分隔行（|:---:|---|）
+        out.append(re.sub(r"^\s*\|", "", ln).replace("|", " "))
+    return re.sub(r"\s+", "", "\n".join(out).translate(_FULL2HALF))
+
+
+def _clip(s: str, n: int = 28) -> str:
+    s = re.sub(r"\s+", " ", (s or "")).strip()
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def _only_punct(a: str, b: str) -> bool:
+    strip = lambda x: re.sub(r"[^\w\u4e00-\u9fff]", "", x)
+    return strip(a) == strip(b)
+
+
+def _delta(a: str, b: str, ctx: int = 12, maxlen: int = 36) -> str:
+    """文本差异片段：带前置上下文，多处差异取首处并注明处数；大改判「整段改写」。"""
+    na, nb = _flat(a), _flat(b)
+    if na == nb or _only_punct(na, nb):
+        return ""
+    sm = difflib.SequenceMatcher(None, na, nb, autojunk=False)
+    ops = [o for o in sm.get_opcodes() if o[0] != "equal"]
+    same = sum(bl.size for bl in sm.get_matching_blocks())
+    ratio = 1 - same / max(len(na), len(nb), 1)
+    tag, i1, i2, j1, j2 = ops[0]
+    pre = na[max(0, i1 - ctx):i1]
+    ta, tb = na[i1:i2][:maxlen], nb[j1:j2][:maxlen]
+    more = f"（等 {len(ops)} 处）" if len(ops) > 1 else ""
+    # 大改不引整段（首句往往相同、毫无信息量），仍给**首处差异**并注明总处数
+    if ratio > 0.5 or len(ops) > 4:
+        if tag == "insert":
+            core = f"句首增「{tb}」" if not pre else f"「{pre}」后增「{tb}」"
+        elif tag == "delete":
+            core = f"句首删「{ta}」" if not pre else f"「{pre}」后删「{ta}」"
+        else:
+            core = (f"「{ta}」→「{tb}」" if not pre else f"「{pre}」处「{ta}」→「{tb}」")
+        return f"多处改写（首处{core}，共 {len(ops)} 处）"
+    if tag == "insert":
+        return f"句首增「{tb}」{more}" if not pre else f"「{pre}」后增「{tb}」{more}"
+    if tag == "delete":
+        return f"句首删「{ta}」{more}" if not pre else f"「{pre}」后删「{ta}」{more}"
+    return (f"「{ta}」→「{tb}」{more}" if not pre
+            else f"「{pre}」处「{ta}」→「{tb}」{more}")
+
+
+def _opts_map(opts) -> dict:
+    return {chr(65 + i): str(o).strip() for i, o in enumerate(opts or []) if str(o).strip()}
+
+
+def _subs_of(body: str) -> dict:
+    """非选择题设问 → {序号: (设问文字, 分值字符串)}。"""
+    out = {}
+    for ln in (body or "").splitlines():
+        m = _SUB_RE.match(ln)
+        if not m:
+            continue
+        txt = m.group(2)
+        sm = _SCORE_RE.search(txt)
+        out[m.group(1)] = (re.sub(r"[（(]\d+分[)）]\s*$", "", txt).strip(),
+                           sm.group(1) if sm else "")
+    return out
+
+
+def _media_count(body: str) -> int:
+    return len(_MEDIA_RE.findall(body or ""))
+
+
+def _table_count(body: str) -> int:
+    if re.search(r"<table", body or "", re.I):
+        return len(re.findall(r"<table", body or "", re.I))
+    n, prev = 0, False
+    for ln in (body or "").splitlines():
+        now = bool(_TABLE_LINE_RE.match(ln))
+        if now and not prev:
+            n += 1
+        prev = now
+    return n
+
+
+def _ans_delta(a: str, b: str) -> tuple:
+    """答案要点增删：滤掉评分说明与栏目标签后按句切分。"""
+    clean = lambda s: re.sub(r"[（(][^）)]*(得\d+分|言之成理|其他答案|答出其中|任答|符合题意|评分|言之有理)[^）)]*[）)]",
+                             "", s or "")
+    label = re.compile(r"^(【[^】]{1,6}】|评分标准|评分细则|参考答案|参考范文|范文|示例|例答|等级建议|答题要点)\s*[:：]?\s*")
+    pts = lambda s: [label.sub("", p.strip(" 0123456789().、(（)）"))
+                     for p in re.split(r"[；;。\n]", clean(s))
+                     if len(re.sub(r"\W", "", p)) >= 6]
+    ta, aa = pts(a), pts(b)
+    add = [x for x in aa if x and x not in ta]
+    drop = [x for x in ta if x and x not in aa]
+    return add, drop
+
+
+def diff_heavy(note: str) -> bool:
+    """差异是否「大到该复核同题判定」（2026-12-06）：多处改写 或 差异条目 ≥5。
+
+    备注写清之后，差异本身会暴露出「当初可能不该合并」的题（实测有材料整段改写、
+    三小问设问全改的条目）。脚本不代判，只在合并预览里点名。
+    """
+    n = note.count("；") + 1
+    return n >= 5 or ("多处改写" in note and n >= 3)
+
+
+def diff_brief(theme: dict, alias: dict) -> str:
+    """简要差异（旧口径，仅用于 --scan/--check 的候选列表，控制单行长度）。"""
     notes = []
     t, a = theme["fm"], alias["fm"]
     if str(t.get("分值")) != str(a.get("分值")):
@@ -182,8 +410,7 @@ def diff_note(theme: dict, alias: dict) -> str:
         notes.append(f"难度 {t.get('难度')}→{a.get('难度')}")
     ta, aa = str(t.get("答案") or "").strip(), str(a.get("答案") or "").strip()
     if ta != aa:
-        short = f"（{ta} → {aa}）" if max(len(ta), len(aa)) <= 14 else ""
-        notes.append(f"答案不同{short}")
+        notes.append(f"答案 {ta}→{aa}")
     t_opts = sorted(norm_for_dedupe(o) for o in theme.get("opts") or [])
     a_opts = sorted(norm_for_dedupe(o) for o in alias.get("opts") or [])
     if theme["fp_full"] != alias["fp_full"]:
@@ -282,7 +509,7 @@ def cmd_scan(args) -> None:
                      "id": as_list(g["成员"][0]["fm"].get("id")),
                      "权威序": list(authority_key(g["成员"][0]["fm"], g["成员"][0]["path"]))},
             "成员": [{"文件": str(m["rel"]), "id": as_list(m["fm"].get("id")),
-                      "差异（相对主题）": diff_note(g["成员"][0], m) if m is not g["成员"][0] else "主题"}
+                      "差异（相对主题）": diff_brief(g["成员"][0], m) if m is not g["成员"][0] else "主题"}
                      for m in g["成员"]],
         } for g in groups], ensure_ascii=False, indent=2))
         return
@@ -298,7 +525,7 @@ def cmd_scan(args) -> None:
         L.extend(fmt_member(theme))
         for m in g["成员"][1:]:
             L.append("**别名**：")
-            L.extend(fmt_member(m, diff_note(theme, m)))
+            L.extend(fmt_member(m, diff_brief(theme, m)))
         aliases = ",".join(f'"{m["path"]}"' for m in g["成员"][1:])
         L.append(f'**合并命令**：`python dedupe_questions.py --merge "{theme["path"]}" '
                  f'--with {aliases} --apply`')
@@ -435,6 +662,177 @@ def cmd_check_authority(args) -> None:
               f"--with \"{r['theme']}\" --apply")
     print("\n[提示] 倒挂多为「合并时手工指定了错误主题」所致；"
           "`--merge` 现已在写盘前硬阻断此类合并。")
+
+
+# ---------------- 合并备注体检 / 重建（2026-12-06 新增）----------------
+
+NOTE_LINE_RE = re.compile(r"^\s*>\s*【一题多卷】另见《(?P<id>[^》]+)》(?P<rest>.*)$", re.M)
+# 笼统词：只说明「有变化」而没说「变成什么」，一律视为不合格（规范见 fields.md「合并备注写法」）
+VAGUE_TERMS = ("选项有增删/替换", "题干文字有差异", "选项顺序不同")
+
+
+def note_status(line: str) -> str:
+    """判定一条「一题多卷」备注的质量 → ok / vague / none / unverifiable。
+
+    `unverifiable` = 已明确标注「待核／待查原卷」且别名件确实不在库（回收站清空）。
+    它与 `vague` 的区别是**诚实**：不假装写清了，而是把缺口交代出来，故不计入失败。
+    """
+    body = line.split("》", 1)[-1]
+    if re.search(r"差异：\s*无\s*[）)]?\s*$", body) or re.search(r"差异：\s*无\s*[）)]", body):
+        return "none"
+    vague = any(k in body for k in VAGUE_TERMS)
+    if "答案不同" in body and not re.search(r"答案不同[（(][^）)]{0,12}→", body):
+        vague = True
+    if vague:
+        if re.search(r"待核|待查原卷", body):
+            return "unverifiable"
+        # 已引原文（「」/“”/""）即视为已具体化，哪怕仍带类别词（人工补充在同一条内）
+        if not re.search(r"[「『“\"]", body):
+            return "vague"
+    return "ok"
+
+
+def iter_merged_notes():
+    """遍历已合并题 → [{'path','fm','body','ids','notes':[(line, status, alias_id)]}]。"""
+    out = []
+    for root in stage_roots():
+        for p in sorted(root.rglob("*.md")):
+            if not is_question_file(p):
+                continue
+            raw = p.read_text(encoding="utf-8")
+            fm, body, err = split_frontmatter(raw)
+            if err:
+                continue
+            ids = [str(x) for x in as_list(fm.get("id"))]
+            if len(ids) < 2:
+                continue
+            notes = [(m.group(0), note_status(m.group(0)), m.group("id"))
+                     for m in NOTE_LINE_RE.finditer(raw)]
+            out.append({"path": p, "fm": fm, "body": body, "ids": ids, "notes": notes,
+                        "raw": raw})
+    return out
+
+
+def cmd_check_notes(args) -> None:
+    """合并备注体检：只读，列出「笼统」「写无」「缺行」「已标待核」的合并记录。"""
+    arch = {}
+    for ap, afm in iter_archived():
+        for i in as_list(afm.get("id")):
+            arch.setdefault(str(i), ap)
+    rows = iter_merged_notes()
+    vague, none, missing, pending = [], [], [], []
+    for r in rows:
+        have = {n[2] for n in r["notes"]}
+        for n in r["notes"]:
+            if n[1] == "vague":
+                vague.append((r, n))
+            elif n[1] == "none":
+                none.append((r, n))
+            elif n[1] == "unverifiable":
+                pending.append((r, n))
+        for aid in r["ids"][1:]:
+            if aid not in have and aid in arch:      # 有归档件却没备注行 = 真合并漏写
+                missing.append((r, aid))
+    total = sum(len(r["notes"]) for r in rows)
+    print(f"═══ 合并备注体检 ═══\n合并题 {len(rows)} 题｜备注行 {total} 条｜"
+          f"笼统 {len(vague)}｜写「无」{len(none)}｜缺行 {len(missing)}｜已标待核 {len(pending)}")
+    for tag, items in (("笼统（只说有变化、未写变成什么）", vague),
+                       ("写「差异：无」（不可核验）", none)):
+        if not items:
+            continue
+        print(f"\n【{tag}】")
+        for r, n in items:
+            rel = r["path"].relative_to(require_vault())
+            has_arch = "可自动重建" if n[2] in arch else "无归档件，需人工"
+            print(f"· [{r['fm'].get('题型')}] {r['ids'][0]} → {n[2]}（{has_arch}）")
+            print(f"  {rel}")
+            print(f"  {n[0].strip()}")
+    if missing:
+        print("\n【缺备注行（别名有归档件、解析无对应行）】")
+        for r, aid in missing:
+            print(f"· {r['ids'][0]} → {aid}  {r['path'].relative_to(require_vault())}")
+    if pending:
+        print("\n【已标「待核」——别名件已失，需对照原卷补】")
+        for r, n in pending:
+            print(f"· [{r['fm'].get('题型')}] {r['ids'][0]} → {n[2]}")
+    if vague or none or missing:
+        print(f"\n[处理] 有归档件的跑 `--regen-notes`（先 dry-run 看对照）；"
+              f"无归档件的按 fields.md「合并备注写法」对照原卷人工补写。"
+              f"确实无源时把备注写成「…（待核）…明细待查原卷」，脚本按已披露处理、不再计为笼统。")
+        sys.exit(1)
+    tail = f"；另有 {len(pending)} 条已如实标注待核（无源可查）" if pending else ""
+    print(f"✅ 合并备注全部达标（逐项写明具体变化{tail}）")
+
+
+def cmd_regen_notes(args) -> None:
+    """按归档件重算「一题多卷」备注：把笼统行替换为逐项原文对照（默认 dry-run）。"""
+    arch = {}
+    for ap, afm in iter_archived():
+        for i in as_list(afm.get("id")):
+            arch.setdefault(str(i), (ap, afm))
+    rows = iter_merged_notes()
+    plans, skipped = [], []
+    for r in rows:
+        for line, status, aid in r["notes"]:
+            if status == "ok" and not args.全部:
+                continue
+            hit = arch.get(aid)
+            if not hit:
+                skipped.append((r, aid, "归档区无该别名文件，只能人工补写"))
+                continue
+            ap, afm = hit
+            a_fm2, a_body, err = split_frontmatter(ap.read_text(encoding="utf-8"))
+            if err:
+                skipped.append((r, aid, f"归档件 frontmatter 异常：{err}"))
+                continue
+            note = diff_note(sig_of(r["fm"], r["body"]), sig_of(a_fm2, a_body))
+            indent = line[:len(line) - len(line.lstrip())]
+            new_line = f"{indent}> 【一题多卷】另见《{aid}》；差异：{note}"
+            new_line = "  " + new_line if not indent else new_line
+            plans.append((r, aid, line, new_line))
+
+    print(f"═══ 合并备注重建（{'执行' if args.apply else 'dry-run，未写盘'}）═══\n"
+          f"待替换 {len(plans)} 条｜跳过 {len(skipped)} 条")
+    for r, aid, old, new in plans:
+        print(f"\n· {r['ids'][0]} → {aid}")
+        print(f"  旧：{old.strip()}")
+        print(f"  新：{new.strip()}")
+    if skipped:
+        print("\n【跳过（需人工）】")
+        for r, aid, why in skipped:
+            print(f"· {r['ids'][0]} → {aid}：{why}")
+    if not args.apply:
+        print("\n[dry-run] 确认上述对照后加 --apply 写回（写前备份到系统临时目录）。")
+        return
+
+    # 按文件聚合替换（同一题可能有多个别名行）
+    by_file = defaultdict(list)
+    for r, aid, old, new in plans:
+        by_file[str(r["path"])].append((old, new))
+    log, tmpdir = [], Path(tempfile.gettempdir()) / "qb_regen_notes"
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    for fp, pairs in by_file.items():
+        p = Path(fp)
+        raw = p.read_text(encoding="utf-8")
+        new_raw = raw
+        for old, new in pairs:
+            if old not in new_raw:
+                print(f"[警告] 未匹配到原行，跳过：{p}")
+                continue
+            new_raw = new_raw.replace(old, new, 1)
+        if new_raw == raw:
+            continue
+        bak = tmpdir / (str(p.relative_to(require_vault())).replace("\\", "__").replace("/", "__"))
+        bak.write_text(raw, encoding="utf-8")
+        p.write_text(new_raw, encoding="utf-8")
+        log.append({"file": str(p), "backup": str(bak),
+                    "replaced": [{"old": o.strip(), "new": n.strip()} for o, n in pairs]})
+    logdir = require_vault() / DEDUPE_LOG_DIR
+    logdir.mkdir(parents=True, exist_ok=True)
+    logpath = logdir / f"notes-{date.today().isoformat()}.json"
+    logpath.write_text(json.dumps({"at": date.today().isoformat(), "items": log},
+                                  ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n✅ 已写回 {len(log)} 个文件；备份与日志：{logpath}")
 
 
 # ---------------- 合并 ----------------
@@ -598,6 +996,7 @@ def cmd_merge(args) -> None:
     entries = []
     idempotent = 0           # 别名 id 已在主题、本次只做归档清理的条数
     inverted = []            # 权威序倒挂：别名比主题更权威（硬阻断，除非 --allow-inferior）
+    heavy = []               # 差异过大、建议复核「是否同题」的别名 id
     for ap in alias_paths:
         a_fm_raw, a_fm, a_body = load_md(ap)
         a_ids = [str(x) for x in as_list(a_fm.get("id"))]
@@ -638,11 +1037,13 @@ def cmd_merge(args) -> None:
                 local_refs.append((src, new_name))
                 img_refs.append(f"![](images/{new_name})")
             notes.append(f"《{a_primary}》{note}")
+            if diff_heavy(note):
+                heavy.append(a_primary)
         entries.append({"file": str(ap), "id": a_primary,
                         "archived_to": str(require_vault() / ARCHIVE_ROOT
                                            / ap.relative_to(require_vault())),
                         "images": [{"src": str(s), "name": nm} for s, nm in local_refs],
-                        "yaml_note": (f"> 【一题多卷】另见《{a_primary}》（差异：{note}）"
+                        "yaml_note": (f"> 【一题多卷】另见《{a_primary}》；差异：{note}"
                                       if note else "")})
 
     # 权威序倒挂 → 写盘前硬阻断（dry-run 同样拒绝，避免误以为「预览通过」）
@@ -695,6 +1096,10 @@ def cmd_merge(args) -> None:
         print(f"  解析：追加 {len(note_lines)} 行「一题多卷」备注：")
         for ln in note_lines:
             print(f"    {ln}")
+        if heavy:
+            print(f"\n  ⚠ 差异较大，请复核是否确属同题（{('、'.join(heavy))}）——"
+                  f"备注已如实记录；若判为不同题，请勿继续，改用 --rollback 或还原归档件")
+
     else:
         print("  解析：（无新增；别名均为已合并项）")
     print(f"  正文：追加图片引用 {img_refs if img_refs else '（无）'}")
@@ -975,6 +1380,11 @@ def main():
     ap.add_argument("--rollback", help="按日志 JSON 回滚")
     ap.add_argument("--check-authority", action="store_true",
                     help="全库体检：已合并题中别名比主题更权威的倒挂")
+    ap.add_argument("--check-notes", action="store_true",
+                    help="全库体检「一题多卷」备注：笼统／写无／缺行（只读，有问题退出码 1）")
+    ap.add_argument("--regen-notes", action="store_true",
+                    help="按归档件重算合并备注为逐项原文对照（默认 dry-run；--全部 连达标行一并重算）")
+    ap.add_argument("--全部", action="store_true", help="配合 --regen-notes：重算全部备注行")
     ap.add_argument("--allow-inferior", action="store_true",
                     help="放行权威序倒挂的合并（默认拒绝）")
     ap.add_argument("--apply", action="store_true", help="真正写盘（默认 dry-run）")
@@ -999,6 +1409,10 @@ def main():
         cmd_rollback(args)
     elif args.check_authority:
         cmd_check_authority(args)
+    elif args.check_notes:
+        cmd_check_notes(args)
+    elif args.regen_notes:
+        cmd_regen_notes(args)
     else:
         ap.print_help()
 
