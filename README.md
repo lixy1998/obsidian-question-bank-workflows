@@ -49,6 +49,7 @@ Obsidian历史题库搭建与组卷/
 │   ├── linkify_citations.py      # 报告补链（出处表述 → 库内 wikilink，默认只读）
 │   ├── gen_index.py              # 由 BOOK_INDEX 生成试题索引（初中 6 册 + 高中 7 册 = 13 册）
 │   ├── read_docx.py              # docx 结构化提取（免 MinerU；只接 .docx）
+│   ├── read_pptx.py              # pptx 课件结构化提取（链路C，一页一题式）
 │   ├── import_from_md.py         # 源 md → 录入 JSON：批量回填题干/选项（链路B 第二步）
 │   ├── pull_pdf_images.py        # 从官方 PDF 裁剪补图（输出格式守卫：TIFF 自动转 PNG）
 │   ├── find_better_images.py     # 低质图筛查 + 开放图库候选检索（只读辅助，不自动替换图片；--留痕 写卷内体检表）
@@ -93,6 +94,7 @@ Obsidian历史题库搭建与组卷/
 │   ├── 试卷排版规范.md             # 成卷版式（国标合规层 + 原卷惯例层 + 图文混排）
 │   ├── 标准-试卷排版依据.md         # 标准依据（强制/推荐/惯例三档 + 河南中考实测）
 │   ├── 试卷版式核验矩阵.md          # 条款 ↔ 依据 ↔ 实现 ↔ 核验方式
+│   ├── ppt-试题版式.md            # pptx 试题版式指纹与判据（链路C：选项表/答案位置/已知限制）
 │   └── 参考-图片与图注修复.md        # 录入链路图片问题修复（图注丢失/空 alt/孤儿图/低质图补图）
 ├── templates/                    # 模板（初始化时复制到 vault）
 │   ├── 历史试题模板.md             # 单题模板

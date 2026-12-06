@@ -38,7 +38,7 @@ CLI_SCRIPTS = [
     "fix_image_formats.py", "fix_item_spacing.py", "fix_quote_to_plain.py", "fix_table_render.py",
     "gen_index.py", "gen_problem.py", "import_from_md.py",
     "linkify_citations.py", "normalize_id.py", "pull_pdf_images.py", "qb_profile.py",
-    "read_docx.py", "record_usage.py", "scan_lesson.py", "scan_missed.py", "scan_questions.py",
+    "read_docx.py", "read_pptx.py", "record_usage.py", "scan_lesson.py", "scan_missed.py", "scan_questions.py",
     "scan_volume.py", "setup.py", "verify_against_source.py", "verify_paper_layout.py",
 ]
 LIB_MODULES = ["qb_schema.py", "qb_bootstrap.py"]
@@ -2007,6 +2007,69 @@ class TestProfileConfig(unittest.TestCase):
                            cwd=str(SCRIPTS), env=sub_env(self.vault))
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(r.stdout.strip(), "判断题")
+
+
+class TestReadPptx(unittest.TestCase):
+    """链路C：pptx 课件直读（一页一题）。程序化造件，不依赖真实课件。"""
+
+    def setUp(self):
+        TMP_ROOT.mkdir(parents=True, exist_ok=True)
+        self.dir = TMP_ROOT / ("pptx_" + uuid.uuid4().hex[:8])
+        os.makedirs(self.dir, exist_ok=True)
+
+    def tearDown(self):
+        _safe_rmtree(self.dir)
+
+    def _make_pptx(self):
+        """两页：① 题干+选项表(2×2)+答案字母框；② 材料题答案页（无题号）。"""
+        from pptx import Presentation
+        from pptx.util import Cm
+
+        prs = Presentation()
+        prs.slide_width = Cm(34)
+        prs.slide_height = Cm(19)
+
+        s1 = prs.slides.add_slide(prs.slide_layouts[6])
+        tb = s1.shapes.add_textbox(Cm(1), Cm(3), Cm(33), Cm(4))
+        # \x0b 软换行：入库后应直接拼接，不留换行
+        tb.text_frame.text = "1. （2023河南19题）1972—1979年，美苏共举行五次首脑会晤。这反映\x0b了趋势是（　C　）"
+        st = s1.shapes.add_textbox(Cm(20), Cm(8), Cm(1), Cm(1))
+        st.text_frame.text = "C"
+        tbl = s1.shapes.add_table(2, 2, Cm(1), Cm(9), Cm(20), Cm(3)).table
+        for i, t in enumerate(["A. 甲", "B. 乙", "C. 丙", "D. 丁"]):
+            tbl.cell(i // 2, i % 2).text_frame.text = t
+
+        s2 = prs.slides.add_slide(prs.slide_layouts[6])
+        tb2 = s2.shapes.add_textbox(Cm(1), Cm(2), Cm(33), Cm(4))
+        tb2.text_frame.text = "（1）据材料一，分析原因。（3分）原因：答出任意一点即可，符合题意也可"
+
+        path = self.dir / "样例.pptx"
+        prs.save(str(path))
+        return path
+
+    def test_提取题干选项答案与答案页(self):
+        src = self._make_pptx()
+        out = self.dir / "out"
+        r = subprocess.run([PY, str(SCRIPTS / "read_pptx.py"), str(src), "-o", str(out)],
+                           capture_output=True, text=True, encoding="utf-8", cwd=str(SCRIPTS))
+        self.assertEqual(r.returncode, 0, "read_pptx 失败：%s\n%s" % (r.stdout, r.stderr))
+
+        md = (out / "样例.md").read_text(encoding="utf-8")
+        # 软换行拼接、题源括注移出、答案抽走、作答括号还原
+        self.assertIn("这反映了趋势是(　　)", md)
+        self.assertNotIn("2023河南19题", md)
+        self.assertNotIn("　C　", md)
+        # 2×2 选项表按行优先还原 A→D
+        for letter, text in (("A", "甲"), ("B", "乙"), ("C", "丙"), ("D", "丁")):
+            self.assertIn("%s. %s" % (letter, text), md)
+
+        tsv = (out / "样例.答案.tsv").read_text(encoding="utf-8-sig").splitlines()
+        self.assertIn("1\tC\t2023河南19题", "\n".join(tsv))
+
+        ap = out / "样例.答案页.md"
+        self.assertTrue(ap.exists(), "无题号答案页应单独落盘，不得并入题干")
+        self.assertIn("答出任意一点", ap.read_text(encoding="utf-8"))
+        self.assertNotIn("答出任意一点", md)
 
 
 if __name__ == "__main__":
