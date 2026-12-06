@@ -30,7 +30,7 @@ PT2MM = 25.4 / 72.0
 LEVEL_OK, LEVEL_BAD, LEVEL_MANUAL, LEVEL_OUT = "合规", "不合规", "需人工", "不承诺"
 MANUAL_ITEMS = [
     ("B2", "大题用中文数字、小题用阿拉伯数字"),
-    ("B4", "选项两项一行、全角空格分隔、`A．`式顿点"),
+    ("B4", "选项三档分档且定档不折行、全角空格分隔、`A．`式顿点"),
     ("B6", "整题分值紧随题号 `22．(6分)`"),
     ("B8", "同一道试题不得跨页（Word 分页预览）"),
     ("C2", "单图题：图靠右、宽约版心 1/3"),
@@ -294,7 +294,7 @@ def verify_docx(path, min_body=12.0, min_sub=9.0, min_net_mm=3.0, rpt=None, mani
         rpt.add("B5", LEVEL_MANUAL, "未检出右对齐的材料出处（河南卷惯例：`——摘编自……` 右对齐）")
 
     # B7 答案区：学生卷不含答案；若卷内含答案区（旧式教师卷）则须分页另起
-    #     （v4 起「教师卷」已改为独立的《命题说明》内部资料，不参与本项）
+    #     （v4 起「教师卷」已改为独立的《组卷说明》内部资料，不参与本项）
     page_break = False
     for para in doc.paragraphs:
         if para.paragraph_format.page_break_before:
@@ -393,7 +393,7 @@ def verify_volume(vol, rpt=None):
             f"正文图片引用：{'全部存在' if not miss_img else '缺失 ' + '、'.join(miss_img[:5])}")
     rpt.add("B1-empty", LEVEL_OK if not empty else LEVEL_BAD,
             f"正文非空：{'全部有内容' if not empty else '空正文 ' + '、'.join(empty[:5])}")
-    # 导出物（学生卷）不应含答案；《命题说明》为内部资料、含答案属正常，不参与本项
+    # 导出物（学生卷）不应含答案；《组卷说明》为内部资料、含答案属正常，不参与本项
     for stu in vol_dir.glob("*_学生版.md"):
         txt = stu.read_text(encoding="utf-8")
         hit = "答案" in txt or "解析" in txt

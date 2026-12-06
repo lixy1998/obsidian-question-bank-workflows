@@ -658,7 +658,7 @@ def is_question_file(p) -> bool:
     p = Path(p)
     if p.name == "README.md" or p.name.startswith("_"):
         return False
-    if p.name.endswith(("_学生版.md", "_教师版.md", "_命题说明.md")):
+    if p.name.endswith(("_学生版.md", "_教师版.md", "_组卷说明.md", "_命题说明.md")):
         return False
     # 路径判据一：任一层目录名命中「初中-…/高中-…」即视为题库内文件
     if any(STAGE_DIR_RE.match(part) for part in p.parts):

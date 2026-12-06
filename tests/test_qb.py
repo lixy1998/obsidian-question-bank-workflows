@@ -274,6 +274,44 @@ class TestSchemaPure(unittest.TestCase):
     def test_strip_comments(self):
         self.assertEqual(self.s.strip_comments("正文<!-- 模板说明 -->尾部").strip(), "正文尾部")
 
+    def test_clean_连续下划线不被当md强调清掉(self):
+        """填空横线 `材料一：__________` 曾被 clean 的 `replace("__","")` 删光（2026-12-06）。"""
+        from paperkit.markup import clean
+        s = clean("材料一：__________　　材料二：______（2分）")
+        self.assertIn("材料一：__________", s)
+        self.assertIn("材料二：______", s)
+
+    def test_clean_不破坏表格与图片占位符(self):
+        """PUA 占位符一字符都不能复用：填空横线曾误用 `\\ue003`（＝表格占位），
+        导致卷面表格全丢、只剩 `_TBL0_`（2026-12-06 用户截图实证）。"""
+        from paperkit.markup import clean
+        self.assertEqual(clean("\ue003TBL0\ue003"), "\ue003TBL0\ue003")
+        self.assertEqual(clean("\ue001IMG0\ue001"), "\ue001IMG0\ue001")
+
+    def test_选项分档_四项两项一项且不折行(self):
+        """选项三档：短→四项同行、中→两项一行、长→一项一行；每行宽度必须 ≤ 版心。
+
+        判据按显示宽度（全角 1／半角 0.5），不按字数——21 字的项两项一行必折行错位
+        （2026-12-06 7上专题卷第 2 题实测：B 项尾巴掉到下一行行首，与 C 项混认）。
+        """
+        from paperkit.slots import group_opts, opt_width
+        cases = {
+            "short": ["孟子", "老子", "庄子", "韩非"],
+            "mid": ["女娲造人的传说", "《史记》等史书的记载",
+                    "北京人头骨化石", "《物种起源》等科普读物"],
+            "long": ["是可信的一手史料，可据此确证嫘祖其人其事",
+                     "反映了先民养蚕缫丝的记忆，但需考古发现印证",
+                     "纯属后人虚构，对认识上古历史毫无价值",
+                     "说明北宋时期国家高度重视丝织业的发展"],
+        }
+        self.assertEqual([len(g) for g in group_opts(cases["short"])], [4])
+        self.assertEqual([len(g) for g in group_opts(cases["mid"])], [2, 2])
+        self.assertEqual([len(g) for g in group_opts(cases["long"])], [1, 1, 1, 1])
+        for name, opts in cases.items():
+            for grp in group_opts(opts):
+                w = sum(opt_width(opts[i]) + 1.5 for i in grp) + 2 * (len(grp) - 1)
+                self.assertLessEqual(w, 39.0, f"{name} 分组 {grp} 宽 {w:.1f} 超版心，会折行")
+
     def test_build_body_选择题加选项前缀(self):
         body = self.s.build_body(q())
         self.assertIn("司母戊鼎", body)
@@ -451,7 +489,9 @@ class TestIsQuestionFile(unittest.TestCase):
         self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/_重复题清单.md"))
         self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/README.md"))
         self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/01_学生版.md"))
-        self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/01_命题说明.md"))
+        self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/01_组卷说明.md"))
+        self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/01_命题说明.md"))  # 旧名残留
+        self.assertFalse(self.s.is_question_file("初中-1中考真题/卷/卷_选择题/01_教师版.md"))
 
     def test_库内回收站归档件仍为真(self):
         # check_note_links.py 靠它扫归档件、反推旧 id → 必须保持 True
@@ -534,6 +574,55 @@ class TestEndToEnd(TempVaultMixin, unittest.TestCase):
         # 两道题必须各自定回自己的 id（顺序即卷面顺序）
         self.assertLess(got.index("2026测试卷-01"), got.index("2026测试卷-02"),
                         "反查清单顺序或 id 不对：\n%s" % got)
+
+    def test_07b_分区清单按考向编次_不出题型大题(self):
+        """专题/考向卷（2026-12-06）：题号全卷连续、区内混排，卷面只出「考向X」标题。
+
+        旧行为（题型二分）会把非选择题后的选择题裸挂——大标题只有「一、选择题／二、非选择题」。
+        """
+        self.make_question(序号="01")
+        self.make_question(序号="02", 答案="A")
+        manifest = self.vault / "清单-分区.yaml"
+        manifest.write_text(
+            "卷名: 测试卷\n标题: 测试卷\n组卷模式: 分区\n"
+            "说明:\n  - 满分：100分\n"
+            "分区:\n"
+            "  - 名称: 甲考向\n    导语: 甲导语\n    题目:\n      - 2026测试卷-01\n"
+            "  - 名称: 乙考向\n    题目:\n      - 2026测试卷-02\n",
+            encoding="utf-8")
+        out = self.vault / "分区_学生.md"
+        self.run_cli("export_student_paper.py", "--清单", str(manifest),
+                     "--模式", "学生", "--输出", str(out), expect=0)
+        text = out.read_text(encoding="utf-8")
+        self.assertIn("考向一　甲考向", text)
+        self.assertIn("【考向】甲导语", text)
+        self.assertIn("考向二　乙考向", text)
+        self.assertNotIn("一、选择题", text, "分区卷不得再出题型大标题")
+        self.assertNotIn("二、非选择题", text, "分区卷不得再出题型大标题")
+        self.assertIn("分值结构", text, "大题标题消失后须自动补卷头分值构成")
+        # 各考向内题号从 1 重编：两个考向各有一个「1．」，不再是全卷连续
+        self.assertEqual(text.count("1．"), 2, "两个考向应各出现一次「1．」：\n%s" % text[:400])
+
+    def test_07c_分区卷组卷说明按考向出细目(self):
+        """组卷说明：第二节改按考向分段、题号用卷面题号（旧版按题型分两节且题号错位）。"""
+        self.make_question(序号="01")
+        self.make_question(序号="02", 答案="A")
+        manifest = self.vault / "清单-分区.yaml"
+        manifest.write_text(
+            "卷名: 测试卷\n标题: 测试卷\n组卷模式: 分区\n"
+            "分区:\n"
+            "  - 名称: 甲考向\n    题目:\n      - 2026测试卷-01\n"
+            "  - 名称: 乙考向\n    题目:\n      - 2026测试卷-02\n",
+            encoding="utf-8")
+        sp = self.vault / "分区_组卷说明.md"
+        self.run_cli("export_student_paper.py", "--清单", str(manifest),
+                     "--模式", "组卷说明", "--输出", str(sp), expect=0)
+        s = sp.read_text(encoding="utf-8")
+        self.assertIn("## 组卷说明（题目来源与考察角度）", s)
+        self.assertIn("按考向编次", s)
+        self.assertIn("### 二、命题细目（按考向，卷面题号）", s)
+        self.assertIn("| 题号 | 题型 |", s)
+        self.assertNotIn("### 二、选择题命题细目", s)
 
     def test_08_题目文件判定_模板不进统计(self):
         self.make_question(序号="01")
@@ -685,11 +774,11 @@ class TestDedupe合并备注(TempVaultMixin, unittest.TestCase):
         self.assertNotIn("选项有增删/替换", fm)
 
 
-class Test备注提示与命题说明收录(TempVaultMixin, unittest.TestCase):
-    """① scan 录入时即提示笼统备注（提示级不阻断）；② 命题说明第五部分列出多卷收录。
+class Test备注提示与组卷说明收录(TempVaultMixin, unittest.TestCase):
+    """① scan 录入时即提示笼统备注（提示级不阻断）；② 组卷说明第五部分列出多卷收录。
 
     两处都把「合并备注」暴露在各自的使用场景里：日常 scan 不必等专门体检，
-    命题说明（内部资料）能看出哪些题另有他卷收录——但都不把备注掺进「解析」正文。
+    组卷说明（内部资料）能看出哪些题另有他卷收录——但都不把备注掺进「解析」正文。
     """
 
     def _merged_hit(self):
@@ -711,17 +800,17 @@ class Test备注提示与命题说明收录(TempVaultMixin, unittest.TestCase):
         self.assertIn("2026测试真题卷-08", r.stdout)
         self.assertIn("--check-notes", r.stdout, "提示未给出下一步命令")
 
-    def test_命题说明列出多卷收录(self):
+    def test_组卷说明列出多卷收录(self):
         self._merged_hit()
         man = self.vault / "_清单.yaml"
         man.write_text("卷名: 临时验证卷\n题目:\n  - 2026测试真题卷-08\n", encoding="utf-8")
-        out = self.vault / "验证_命题说明.md"
-        self.run_cli("export_student_paper.py", "--清单", str(man), "--模式", "命题说明",
+        out = self.vault / "验证_组卷说明.md"
+        self.run_cli("export_student_paper.py", "--清单", str(man), "--模式", "组卷说明",
                      "--输出", str(out), expect=0)
         txt = out.read_text(encoding="utf-8")
-        self.assertIn("多卷收录", txt, "命题说明未列多卷收录：\n%s" % txt[-600:])
+        self.assertIn("多卷收录", txt, "组卷说明未列多卷收录：\n%s" % txt[-600:])
         self.assertIn("第 1 题", txt)
-        self.assertNotIn("【一题多卷】", txt, "合并备注混进了命题说明正文")
+        self.assertNotIn("【一题多卷】", txt, "合并备注混进了组卷说明正文")
 
 
 class TestDedupe权威序(TempVaultMixin, unittest.TestCase):
@@ -981,14 +1070,14 @@ class TestDocxRender(TempVaultMixin, unittest.TestCase):
                          "版式校验不通过（拆分引入渲染回归）：\n%s" % r.stdout[-1500:])
         self.assertIn("合规", r.stdout)
 
-    def test_docx_命题说明卷_出卷且版式合规(self):
+    def test_docx_组卷说明卷_出卷且版式合规(self):
         mf = self._manifest()
-        out = self.vault / "卷_命题说明.docx"
+        out = self.vault / "卷_组卷说明.docx"
         self.run_cli("export_student_paper.py", "--清单", str(mf),
-                     "--模式", "命题说明", "--docx", str(out), expect=0)
-        self.assertTrue(out.exists(), "未生成命题说明 Word")
+                     "--模式", "组卷说明", "--docx", str(out), expect=0)
+        self.assertTrue(out.exists(), "未生成组卷说明 Word")
         r = self.run_cli("verify_paper_layout.py", "--docx", str(out))
-        self.assertEqual(r.returncode, 0, "命题说明版式校验不通过：\n%s" % r.stdout[-1500:])
+        self.assertEqual(r.returncode, 0, "组卷说明版式校验不通过：\n%s" % r.stdout[-1500:])
 
     def test_docx_与md同源_题干不丢且学生卷无答案(self):
         """同一清单出 md 与 docx，题干关键词必须都在；学生卷不得出现答案。"""
@@ -1280,9 +1369,10 @@ class TestReadmeTree(unittest.TestCase):
         # `.local-backup` 是仓库侧的本地备份目录（已入 .gitignore），不随分发、也不登记进 README 树
         # `.dsh-project-memory` 是宿主工具自动生成的隐藏目录，非 skill 资产
         # `.gitignore` / `.github` 是仓库工程件（忽略规则、CI 流水线），非技能资产，不登记进树
+        # `docs/` 只存历史补丁与规划文档（不随 skill 分发，规则以 SKILL/workflow/references 为准）
         skip = {"__pycache__", "_tmp", "_snap", "_dbg", "_dbg2", "_audit_tmp",
                 "_acl-recovery", ".git", ".local-backup", ".dsh-project-memory",
-                ".gitignore", ".github"}
+                ".gitignore", ".github", "docs"}
         return {str(p.relative_to(SKILL)).replace("\\", "/")
                 for p in SKILL.rglob("*") if not any(s in p.parts for s in skip)}
 

@@ -70,11 +70,46 @@ def reorder_opts(opts: list, rec: dict) -> tuple:
     return new, new_ans
 
 
+def opt_width(s: str) -> float:
+    """选项文字的显示宽度（汉字当量）：全角 1、半角 0.5。"""
+    return sum(0.5 if ord(c) < 128 else 1.0 for c in s)
+
+
+# 版心 168mm ÷ 12pt 汉字(4.233mm) ≈ 39.7 字当量；取 39 留余量
+OPT_LINE_W = 39.0
+OPT_PREFIX = 1.5          # `A．` 的显示宽度
+OPT_GAP = 2.0             # 项间全角空格×2
+
+
+def group_opts(opts: list, line_w: float = OPT_LINE_W) -> list:
+    """选项分档：[四项一行] / [两项一行×2] / [一项一行×N]。
+
+    **核心要求：定了档就不许再自动折行**——折行会让 B 项尾巴掉到下一行行首、与 C 项混认。
+    判据按显示宽度（不是字数）：四项每项内容 ≤6.7 字、两项每项 ≤17 字，超出即降档。
+    """
+    n = len(opts)
+    if not n:
+        return []
+    ws = [opt_width(str(x)) + OPT_PREFIX for x in opts]
+
+    def fits(idxs):
+        return sum(ws[i] for i in idxs) + OPT_GAP * (len(idxs) - 1) <= line_w
+
+    if n == 4:
+        if fits([0, 1, 2, 3]):
+            return [[0, 1, 2, 3]]
+        if fits([0, 1]) and fits([2, 3]):
+            return [[0, 1], [2, 3]]
+    elif all(fits([i]) for i in range(n)) and n > 1:
+        # 非四选项（三选项等）：能并排就并排，否则逐项
+        if fits(list(range(n))):
+            return [list(range(n))]
+    return [[i] for i in range(n)]
+
+
 def opts_md(opts: list) -> str:
-    """选项卷面文本：两项一行、`A．` 全角顿点、项间全角空格×2（《试卷排版规范》§三/§12.4）。"""
+    """选项卷面文本：按 `group_opts` 分档（四项/两项/一项），`A．` 全角顿点、项间全角空格×2。"""
     rows = []
-    for i in range(0, len(opts) - 1, 2):
-        rows.append(f"{'ABCD'[i]}．{opts[i]}\u3000\u3000{'ABCD'[i + 1]}．{opts[i + 1]}")
-    if len(opts) % 2:
-        rows.append(f"{'ABCD'[len(opts) - 1]}．{opts[-1]}")
+    for grp in group_opts(opts):
+        rows.append("\u3000\u3000".join(f"{'ABCDEF'[i]}．{opts[i]}" for i in grp))
     return "\n".join(rows)

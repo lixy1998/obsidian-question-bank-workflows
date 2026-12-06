@@ -16,18 +16,22 @@ def clean(t: str) -> str:
        `（）` → 与后补的括号叠成 `（）（　　）`；先整段替换为 PUA 占位 `\\ue002`，末尾还原。
     ② **连续多个空格**要按原数量换回全角（`100分　　建议用时` 是刻意的两字宽间隔），
        只压成一个会丢版式（`分  建` 两个空格一个都不匹配单空格正则，最后被整段删掉）。
+    ③ **填空横线** `材料一：__________` 的连续下划线会被下方的「md 强调符」清理当成 `__`
+       删光（2026-12-06 实测：卷面只剩「材料一：」）——三个及以上连续下划线先换占位，末尾还原。
     """
     t = re.sub(r"[（(][\u3000 \t]*[）)]", "\ue002", t)          # 保护作答括号
+    t = re.sub(r"_{3,}", lambda m: "\ue004" * len(m.group(0)), t)   # 保护填空横线（勿用 \ue003：表格占位）
     t = re.sub(r"^\s*>\s?", "", t)                              # md 引用符（题库正文偶带）
     t = re.sub(r"^\s*[-*+]\s+", "", t)                          # md 列表符
     t = t.replace("**", "").replace("__", "")                   # md 强调符
     t = t.replace("\u3000", " ")
-    t = re.sub(rf"(?<=[{CJK}])(?P<sp> +)(?=[{CJK}])",
+    # 填空横线的占位符视作 CJK，否则「下划线＋空格＋汉字」之间的空格会被当成多余空格删掉
+    t = re.sub(rf"(?<=[{CJK}\ue004])(?P<sp> +)(?=[{CJK}\ue004])",
                lambda m: "\u3000" * len(m.group("sp")), t)
     t = re.sub(r"([A-Za-z0-9]) (?=[A-Za-z0-9])", lambda m: m.group(1) + "\ue000", t)
     t = t.replace(" ", "").replace("\ue000", " ")
     t = re.sub(rf"(?<=[{CJK}])[,;]", lambda m: "，" if m.group(0) == "," else "；", t)
-    return t.replace("\ue002", "（　　）").strip()
+    return t.replace("\ue002", "（　　）").replace("\ue004", "_").strip()
 
 
 OPT_SPLIT = re.compile(r"\((?:A|Ａ)\)")

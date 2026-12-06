@@ -11,7 +11,8 @@ import qb_profile
 
 from paperkit.balance import print_balance
 from paperkit.markup import extract_images, split_stem_opts
-from paperkit.sections import is_choice, rtype_of
+from paperkit.sections import (has_zones, is_choice, label_of, rtype_of,
+                               zone_groups, zone_title)
 from paperkit.slots import find_answer_slot
 from paperkit.spec import effective_answer, short_lesson
 
@@ -69,7 +70,7 @@ def checkup(man: dict, recs: list) -> None:
         if v > 1:
             print(f"     ⚠ 同课多题：{k} × {v}")
     head_slot = []
-    for i, r in enumerate(recs, 1):
+    for r in recs:
         if str(r["fm"].get("题型", "")).strip() != "选择题":
             continue
         ln, _ = split_stem_opts(extract_images(r["body"])[0])
@@ -77,22 +78,22 @@ def checkup(man: dict, recs: list) -> None:
             continue
         sl = find_answer_slot(ln, r.get("括号"))
         if sl >= 0 and sl != len(ln) - 1:
-            head_slot.append(i)
+            head_slot.append(label_of(recs, r))
     if head_slot:
         print(f"     ⚠ {len(head_slot)} 道题的作答括号自动补在**非末行**（设问在材料之前），"
-              f"成卷前请核对：第 {'、'.join(map(str, head_slot))} 题")
-    seq = [effective_answer(r) for r in ch]
-    run_same, run_start, prev = 1, 0, (seq[0] if seq else "")
+              f"成卷前请核对：{'、'.join(map(str, head_slot))}")
+    seq = [(label_of(recs, r), effective_answer(r)) for r in ch]
+    run_same, run_start, prev = 1, 0, (seq[0][1] if seq else "")
     for i in range(1, len(seq)):
-        if seq[i] and seq[i] == prev:
+        if seq[i][1] and seq[i][1] == prev:
             run_same += 1
         else:
             if run_same >= 3:
-                print(f"     ⚠ 选择题第 {run_start + 1}—{i} 题答案连续同为 {prev}")
+                print(f"     ⚠ 选择题 {seq[run_start][0]}—{seq[i - 1][0]} 答案连续同为 {prev}")
             run_same, run_start = 1, i
-        prev = seq[i]
+        prev = seq[i][1]
     if run_same >= 3:
-        print(f"     ⚠ 选择题第 {run_start + 1}—{len(seq)} 题答案连续同为 {prev}")
+        print(f"     ⚠ 选择题 {seq[run_start][0]}—{seq[-1][0]} 答案连续同为 {prev}")
     if ans:
         spread = max(ans.values()) - min(ans.values()) if len(ans) > 1 else 0
         if spread > max(1, len(ch) * 0.15):
@@ -145,8 +146,30 @@ def _lesson_key(r: dict, bidx: dict):
     return (BOOK_ORDER.index(bk), lst.index(name)) if name in lst else None
 
 
+def _zone_report(recs: list) -> None:
+    """分区（考向）编次体检：各分区题量/分值/题型构成，裸挂题与重名。"""
+    zg = [(z, rs) for z, rs in zone_groups(recs) if z]
+    print(f"分区编次 {len(zg)} 个考向：")
+    for z, rs in zg:
+        n_ch = sum(1 for r in rs if is_choice(r))
+        s = sum(int(r["分值"]) for r in rs if str(r["分值"]).strip().isdigit())
+        kind = "混排" if n_ch and n_ch < len(rs) else ("全选择" if n_ch else "全非选择")
+        print(f"     · {zone_title(recs, z, with_total=False)}\u3000"
+              f"{len(rs)}题（选择{n_ch}／非选{len(rs) - n_ch}，{kind}）\u3000{s}分")
+    bare = [label_of(recs, r) for r in recs if not r.get("分区")]
+    if bare:
+        print(f"     ⚠ {len(bare)} 题未归入任何分区（卷面会裸挂在前一分区下）："
+              f"{'、'.join(map(str, bare))}")
+    names = [str((z or {}).get("名称") or "") for z, _ in zg]
+    dup = [n for n, c in Counter(names).items() if c > 1 and n]
+    if dup:
+        print("     ⚠ 分区名重复：" + "、".join(dup))
+
+
 def _structural(recs: list) -> None:
     """材料形式 / 主观题素养 / 时序 / 难度比例——四项整卷层面的教学结构体检。"""
+    if has_zones(recs):
+        _zone_report(recs)
     nonch = [r for r in recs if not is_choice(r)]
 
     # ① 材料形式多元（文章：文字史料、地图、表格、图片、漫画等）
@@ -187,16 +210,24 @@ def _structural(recs: list) -> None:
     if bidx:
         seq = [(n, r, _lesson_key(r, bidx)) for n, r in enumerate(recs, 1)]
         seq = [x for x in seq if x[2] is not None]
-        inv = []
-        for grp in (True, False):          # ⚠ 只在同一题型块内比较：选择题覆盖全册、
-            block = [x for x in seq if is_choice(x[1]) == grp]   # 材料题按专题组合，
-            inv += [(a, b) for a, b in zip(block, block[1:])     # 跨大题回退属正常结构
-                    if b[2] < a[2]]
+        inv, note = [], "跨大题回退属正常结构"
+        if has_zones(recs):                # 分区卷：只在**同一考向内**比较——跨考向回退属正常编次
+            order = {id(r): n for n, r in enumerate(recs, 1)}
+            note = "跨考向回退属正常编次"
+            for _z, rs in zone_groups(recs):
+                blk = [(order[id(r)], r, _lesson_key(r, bidx)) for r in rs]
+                blk = [x for x in blk if x[2] is not None]
+                inv += [(a, b) for a, b in zip(blk, blk[1:]) if b[2] < a[2]]
+        else:
+            for grp in (True, False):      # ⚠ 只在同一题型块内比较：选择题覆盖全册、
+                block = [x for x in seq if is_choice(x[1]) == grp]   # 材料题按专题组合，
+                inv += [(a, b) for a, b in zip(block, block[1:])     # 回退属正常结构
+                        if b[2] < a[2]]
         if inv:
-            print(f"     → 时序逆序 {len(inv)} 处（宜顺排；跨册题按落点册排）")
+            print(f"     → 时序逆序 {len(inv)} 处（宜顺排；{note}）")
             for (n1, r1, _), (n2, r2, _) in inv[:5]:
-                print(f"        第{n1}题（{short_lesson(as_list(r1['fm'].get('课'))[0])}）"
-                      f" → 第{n2}题（{short_lesson(as_list(r2['fm'].get('课'))[0])}）")
+                print(f"        {label_of(recs, r1)}（{short_lesson(as_list(r1['fm'].get('课'))[0])}）"
+                      f" → {label_of(recs, r2)}（{short_lesson(as_list(r2['fm'].get('课'))[0])}）")
 
     # ④ 难度结构：**双口径**——分值对设计目标（7:2:1），选择题题量对真题基线
     #    ⚠ 分值口径必然被非选择题放大：5 道材料题各 12 分、整题只能标一档，中档天然 ≥60%。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""paperkit.spec — 命题说明（题目来源与考察角度）的表格数据加工。
+"""paperkit.spec — 组卷说明（题目来源与考察角度）的表格数据加工。
 
 从 export_student_paper.py 拆出（纯搬运，逻辑未改）。
 """
@@ -8,7 +8,13 @@ import re
 from qb_schema import as_list
 
 from paperkit.images import iter_img_refs
-from paperkit.sections import is_choice
+from paperkit.sections import (has_zones, is_choice, label_of, rtype_of,
+                               zone_groups, zone_title)
+
+
+def _no(r: dict):
+    """卷面题号（分区卷＝各考向内从 1 重编；未设置时回退清单顺序号）。"""
+    return r.get("卷面题号") or r.get("序号")
 
 
 SRC_TYPE_TAGS = {"真题", "模拟卷", "期末卷", "期中卷", "月考卷", "原创题",
@@ -154,19 +160,22 @@ def sub_questions(body: str, total=None, override=None, limit: int = 46) -> list
 
 
 def spec_lines(man: dict, recs: list) -> list:
-    """生成「命题说明（题目来源与考察角度）」的 md 行列表。"""
+    """生成「组卷说明（题目来源与考察角度）」的 md 行列表。"""
     from collections import Counter, OrderedDict
     ch = [r for r in recs if is_choice(r)]
     nc = [r for r in recs if not is_choice(r)]
+    zoned = has_zones(recs)                        # 分区（考向）编次：细目合并为主线
     tot = sum(int(r["分值"]) for r in recs if str(r["分值"]).strip().isdigit())
     ch_tot = sum(int(r["分值"]) for r in ch if str(r["分值"]).strip().isdigit())
     nc_tot = sum(int(r["分值"]) for r in nc if str(r["分值"]).strip().isdigit())
+    n_ans = "三" if zoned else "四"                # 分区卷细目只有一节，后续节号顺延
+    n_todo = "四" if zoned else "五"
 
     out = []
     title = man.get("标题") or man.get("卷名") or "组卷"
     out.append(f"# {title}")
     out.append("")
-    out.append("## 命题说明（题目来源与考察角度）")
+    out.append("## 组卷说明（题目来源与考察角度）")
     out.append("")
     out.append("（内部资料，不随试卷印发）")
     out.append("")
@@ -190,7 +199,18 @@ def spec_lines(man: dict, recs: list) -> list:
         if re.search(r"满分|用时|时间", str(n)):
             head_note = f"（卷头注明「{str(n).strip()}」）"
             break
-    out.append(f"本卷共 {len(recs)} 小题，满分 {tot} 分。{ch_desc}；{nc_desc}。{head_note}")
+    if zoned:
+        zg = [(z, rs) for z, rs in zone_groups(recs) if z]
+        zdesc = "；".join(
+            f"{zone_title(recs, z, with_total=False)}（{len(rs)}题，"
+            f"{sum(int(r['分值']) for r in rs if str(r['分值']).strip().isdigit())}分）"
+            for z, rs in zg)
+        out.append(f"本卷共 {len(recs)} 小题，满分 {tot} 分。全卷按考向编次，共 {len(zg)} 个考向："
+                   f"{zdesc}。")
+        out.append("")
+        out.append(f"题型构成：{ch_desc}；{nc_desc}。{head_note}")
+    else:
+        out.append(f"本卷共 {len(recs)} 小题，满分 {tot} 分。{ch_desc}；{nc_desc}。{head_note}")
     out.append("")
 
     # 2．各部分比例安排（按单元）
@@ -218,6 +238,24 @@ def spec_lines(man: dict, recs: list) -> list:
                 x.split(" ", 1)[1] if " " in x else x for x in main)) or "—"
             out.append(f"| {u} | {span} | {len(sel)}题 | {s}分 | {covered} |")
         out.append(f"| 合计 | {len(recs)}题 | {len(ch)}题 | {tot}分 | — |")
+        out.append("")
+
+    if zoned:                                      # 按考向配比（分区卷的主视角）
+        out.append("按考向配比：")
+        out.append("")
+        out.append("| 考向 | 题数 | 选择题 | 非选择题 | 分值 | 涵盖课 |")
+        out.append("|---|---|---|---|---|---|")
+        for z, rs in zone_groups(recs):
+            if not z:
+                continue
+            sel = [r for r in rs if is_choice(r)]
+            s = sum(int(r["分值"]) for r in rs if str(r["分值"]).strip().isdigit())
+            main = [str(as_list(r["fm"].get("课"))[0]).strip()
+                    for r in rs if as_list(r["fm"].get("课"))]
+            covered = "、".join(dict.fromkeys(
+                x.split(" ", 1)[1] if " " in x else x for x in main)) or "—"
+            out.append(f"| {zone_title(recs, z, with_total=False)} | {len(rs)}题 | "
+                       f"{len(sel)}题 | {len(rs) - len(sel)}题 | {s}分 | {covered} |")
         out.append("")
 
     # 3．学科能力维度
@@ -286,113 +324,153 @@ def spec_lines(man: dict, recs: list) -> list:
         out.append(f"组卷前已比对：{excl}；本卷题目与该卷无一重复。")
         out.append("")
 
-    # ------------------------------ 二、选择题命题细目
-    if ch:
-        out.append(f"### 二、选择题命题细目（第 1—{len(ch)} 题）")
+    # ------------------------------ 二、命题细目（题号一律卷面题号）
+    if zoned:
+        out.append("### 二、命题细目（按考向，卷面题号）")
         out.append("")
-        out.append("| 题号 | 考查课 | 考查角度 | 关键能力 | 难度 | 题目来源 |")
-        out.append("|---|---|---|---|---|---|")
-        for i, r in enumerate(ch, 1):
-            out.append(f"| {i} | {lesson_cell(r)} | {angle_cell(r)} | {ability_cells(r)} | "
-                       f"{str(r['fm'].get('难度', '')).strip()} | {clean_src(r)} |")
+        out.append("分区内选择题与非选择题混排，题型由「题型」列标注；非选择题的设问与赋分"
+                   "附在「考查角度」后。")
         out.append("")
-        moved = [i for i, r in enumerate(ch, 1) if r.get("选项序")]
-        if moved:
-            out.append(f"注：第 {'、'.join(map(str, moved))} 题选项顺序已重排"
-                       f"（见第五部分）；「考查角度」前列为该题的核心落点。")
-        else:
-            out.append("注：「考查角度」前列为该题的核心落点。")
-        out.append("")
+        for z, rs in zone_groups(recs):
+            if not z:
+                continue
+            out.append(f"**{zone_title(recs, z, with_total=True)}**")
+            out.append("")
+            out.append("| 题号 | 题型 | 考查课／范围 | 考查角度 | 关键能力 | 难度 | 题目来源 |")
+            out.append("|---|---|---|---|---|---|---|")
+            for r in rs:
+                ang = angle_cell(r)
+                if is_choice(r):
+                    rng = lesson_cell(r)
+                else:
+                    rng = scope_cell(r)
+                    subs = sub_questions(r["body"], r["分值"], r.get("小问分值"))
+                    desc = " ".join(f"({a}) {b}（{c}分）" if c else f"({a}) {b}"
+                                    for a, b, c in subs)
+                    if desc:
+                        ang = (ang + "｜设问：" + desc) if ang else "设问：" + desc
+                out.append(f"| {_no(r)} | {rtype_of(r) or '—'} | {rng} | {ang} | "
+                           f"{ability_cells(r)} | {str(r['fm'].get('难度', '')).strip()} | "
+                           f"{clean_src(r)} |")
+            out.append("")
+    else:
+        if ch:
+            out.append("### 二、选择题命题细目（卷面题号）")
+            out.append("")
+            out.append("| 题号 | 考查课 | 考查角度 | 关键能力 | 难度 | 题目来源 |")
+            out.append("|---|---|---|---|---|---|")
+            for r in ch:
+                out.append(f"| {_no(r)} | {lesson_cell(r)} | {angle_cell(r)} | "
+                           f"{ability_cells(r)} | {str(r['fm'].get('难度', '')).strip()} | "
+                           f"{clean_src(r)} |")
+            out.append("")
+            moved = [_no(r) for r in ch if r.get("选项序")]
+            if moved:
+                out.append(f"注：第 {'、'.join(map(str, moved))} 题选项顺序已重排"
+                           f"（见组卷处理说明）；「考查角度」前列为该题的核心落点。")
+            else:
+                out.append("注：「考查角度」前列为该题的核心落点。")
+            out.append("")
+        if nc:
+            out.append("### 三、非选择题命题细目（卷面题号）")
+            out.append("")
+            out.append("| 题号 | 考查范围 | 考查角度 | 设问与分值 | 关键能力 | 难度 | 题目来源 |")
+            out.append("|---|---|---|---|---|---|---|")
+            for r in nc:
+                subs = sub_questions(r["body"], r["分值"], r.get("小问分值"))
+                desc = " ".join(f"({a}) {b}（{c}分）" if c else f"({a}) {b}"
+                                for a, b, c in subs) or "—"
+                out.append(f"| {_no(r)} | {scope_cell(r)} | {angle_cell(r)} | {desc} | "
+                           f"{ability_cells(r)} | {str(r['fm'].get('难度', '')).strip()} | "
+                           f"{clean_src(r)} |")
+            out.append("")
 
-    # ------------------------------ 三、非选择题命题细目
-    if nc:
-        base = len(ch)
-        out.append(f"### 三、非选择题命题细目（第 {base + 1}—{len(recs)} 题）")
-        out.append("")
-        out.append("| 题号 | 考查范围 | 考查角度 | 设问与分值 | 关键能力 | 难度 | 题目来源 |")
-        out.append("|---|---|---|---|---|---|---|")
-        for i, r in enumerate(nc, base + 1):
-            subs = sub_questions(r["body"], r["分值"], r.get("小问分值"))
-            desc = " ".join(
-                f"({a}) {b}（{c}分）" if c else f"({a}) {b}" for a, b, c in subs) or "—"
-            rng = scope_cell(r)
-            out.append(f"| {i} | {rng} | {angle_cell(r)} | {desc} | {ability_cells(r)} | "
-                       f"{str(r['fm'].get('难度', '')).strip()} | {clean_src(r)} |")
-        out.append("")
-
-    # ------------------------------ 四、参考答案与评分标准
-    out.append("### 四、参考答案与评分标准")
+    # ------------------------------ 参考答案与评分标准
+    out.append(f"### {n_ans}、参考答案与评分标准")
     out.append("")
     if ch:
         per = Counter(str(r["分值"]).strip() for r in ch).most_common(1)[0][0]
         cap = f"（每小题 {per} 分，共 {ch_tot} 分）" if per.isdigit() else f"（共 {ch_tot} 分）"
         out.append(f"**1．选择题**{cap}")
         out.append("")
-        ans = [f"{i}．{effective_answer(r)}" for i, r in enumerate(ch, 1)]
-        for k in range(0, len(ans), 10):
-            out.append("\u3000".join(ans[k:k + 10]))
-        out.append("")
+        if zoned:
+            # 各考向内题号独立重编（1．2．3．），故答案必须按考向分块，否则六组「1．」无法区分
+            for z, rs in zone_groups(recs):
+                sel = [r for r in rs if is_choice(r)]
+                if not sel:
+                    continue
+                out.append(f"{zone_title(recs, z, with_total=False)}："
+                           + "\u3000".join(f"{_no(r)}．{effective_answer(r)}" for r in sel))
+                out.append("")
+        else:
+            ans = [f"{_no(r)}．{effective_answer(r)}" for r in ch]
+            for k in range(0, len(ans), 10):
+                out.append("\u3000".join(ans[k:k + 10]))
+            out.append("")
     if nc:
         out.append(f"**2．非选择题**（共 {nc_tot} 分）")
         out.append("")
-        for i, r in enumerate(nc, len(ch) + 1):
+        for r in nc:
             a = str(r["fm"].get("答案", "") or "").strip()
             a = re.sub(r"\n{2,}", "\n", a)
             a = a.replace("\n", " ")
-            out.append(f"{i}．{a}")
+            pre = (f"{zone_title(recs, r['分区'], with_total=False)}　"
+                   if zoned and r.get("分区") else "")
+            out.append(f"{pre}{_no(r)}．{a}")
             out.append("")
 
-    # ------------------------------ 五、组卷处理说明与待办
-    out.append("### 五、组卷处理说明与待办")
+    # ------------------------------ 组卷处理说明与待办
+    out.append(f"### {n_todo}、组卷处理说明与待办")
     out.append("")
-    items = ["试卷不标注题目来源（按命题要求）；材料出处「——摘编自……」属材料本身的"
-             "引用信息，予以保留。题目来源见本说明第二、三部分。"]
-    changed = [(i, r) for i, r in enumerate(recs, 1)
+    src_ref = "第二部分" if zoned else "第二、三部分"
+    items = [f"试卷不标注题目来源（按命题要求）；材料出处「——摘编自……」属材料本身的"
+             f"引用信息，予以保留。题目来源见本说明{src_ref}。"]
+    changed = [r for r in recs
                if str(r["分值"]).strip().isdigit()
                and str(r["fm"].get("分值", "")).strip().isdigit()
                and int(r["分值"]) != int(r["fm"]["分值"])]
     if changed:
-        items.append("分值调整：第 " + "、".join(str(i) for i, _ in changed)
-                     + " 题的卷面分值与原题不同（按本卷总分结构统一赋分），设问文字未作改动。")
-    # 多卷收录（2026-12-06）：命题说明是内部资料，读者需知道「这题别的卷也考过」；
+        items.append("分值调整：" + "、".join(label_of(recs, r) for r in changed)
+                     + " 的卷面分值与原题不同（按本卷总分结构统一赋分），设问文字未作改动。")
+    # 多卷收录（2026-12-06）：组卷说明是内部资料，读者需知道「这题别的卷也考过」；
     # 本题卷面即题库主卷版本，卷面文字与他卷的差异留在题库「解析」的合并备注里，不在此展开。
-    multi = [(i, r) for i, r in enumerate(recs, 1)
+    multi = [r for r in recs
              if len([x for x in as_list(r["fm"].get("id")) if str(x).strip()]) > 1]
     if multi:
-        nos = "、".join(str(i) for i, _ in multi[:12])
-        more = f" 等 {len(multi)}" if len(multi) > 12 else ""
-        items.append(f"多卷收录：第 {nos}{more} 题另被其他卷收录——题库按「一题多卷」只存一份"
+        nos = "、".join(label_of(recs, r) for r in multi[:12])
+        more = f" 等 {len(multi)} 题" if len(multi) > 12 else ""
+        items.append(f"多卷收录：{nos}{more}另被其他卷收录——题库按「一题多卷」只存一份"
                      f"（卷面取权威版本），与他卷的文字差异记在该题「解析」的合并备注中。")
-    moved = [(i, r) for i, r in enumerate(recs, 1) if r.get("选项序")]
+    moved = [r for r in recs if r.get("选项序")]
     if moved:
         parts = []
-        for i, r in moved:
+        for r in moved:
             old = str(r["fm"].get("答案", "")).strip()
             seq = [int(x) - 1 for x in r["选项序"]]
             pos = "ABCD"[seq.index("ABCD".index(old))] if old in "ABCD" else "?"
-            parts.append(f"第 {i} 题正确项由 {old} 位移至 {pos} 位")
+            parts.append(f"{label_of(recs, r)} 正确项由 {old} 位移至 {pos} 位")
         items.append(f"选项重排：为均衡全卷答案分布，对 {len(moved)} 道题作了选项顺序调整——"
                      + "，".join(parts)
                      + "。均为同题内部选项内容互换，题干与干扰项文字未变；"
                        "学生卷与参考答案使用同一版本。")
     mismatch = []
-    for i, r in enumerate(nc, len(ch) + 1):
+    for r in nc:
         a = str(r["fm"].get("答案", "") or "")
         got = [int(x) for x in re.findall(r"[（(]\s*(\d+)\s*分", a)]
         if got and str(r["分值"]).strip().isdigit() and sum(got) != int(r["分值"]):
-            mismatch.append(i)
+            mismatch.append(label_of(recs, r))
     if mismatch:
-        items.append("答案分值核对：第 " + "、".join(map(str, mismatch))
-                     + " 题题库答案文本自带的分值与本卷赋分值不同，"
+        items.append("答案分值核对：" + "、".join(map(str, mismatch))
+                     + " 题库答案文本自带的分值与本卷赋分值不同，"
                        "请按卷面分值核对评分标准文字。")
-    pics = [i for i, r in enumerate(recs, 1) if iter_img_refs(r["body"])]
+    pics = [label_of(recs, r) for r in recs if iter_img_refs(r["body"])]
     if pics:
-        items.append(f"图片处理：第 {'、'.join(map(str, pics))} 题含图，"
+        items.append(f"图片处理：{'、'.join(map(str, pics))} 含图，"
                      "图片取用题库内原卷图，统一放输出目录的 `images/{卷名}/`。"
                      "卷面撤图或换图的，请以卷面实际为准。")
-    noans = [i for i, r in enumerate(recs, 1) if not str(r["fm"].get("答案", "")).strip()]
+    noans = [label_of(recs, r) for r in recs if not str(r["fm"].get("答案", "")).strip()]
     if noans:
-        items.append(f"待办：第 {'、'.join(map(str, noans))} 题题库未标答案，请补录后再用。")
+        items.append(f"待办：{'、'.join(map(str, noans))} 题库未标答案，请补录后再用。")
     items.append("版式：正文宋体小四、固定行距 24 磅，辅文五号，符合 GB 40070-2021 "
                  "字号与行空要求；成卷后跑 `verify_paper_layout.py --docx` 复核。")
     for k, it in enumerate(items, 1):

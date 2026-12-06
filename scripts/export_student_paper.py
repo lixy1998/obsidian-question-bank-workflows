@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """export_student_paper.py — 组卷导出（清单驱动，v4）
 
-主用法：吃一份「组卷清单」→ 出**学生卷**与**命题说明**（md 或 Word）。
+主用法：吃一份「组卷清单」→ 出**学生卷**与**组卷说明**（md 或 Word）。
 清单是**有序的题目引用**（可跨卷），每项可带分值/来源括注/考察角度/选项序；
 题目正文实时从题库读取，清单只管「选哪些、什么顺序、怎么标注」。
 
@@ -9,7 +9,7 @@
   # ① 清单驱动（主用法）
   python export_student_paper.py --清单 组卷清单.yaml --模式 学生 --输出 <out.md>
   python export_student_paper.py --清单 组卷清单.yaml --docx <out.docx>     # 学生卷 Word（默认同出答题卡）
-  python export_student_paper.py --清单 组卷清单.yaml --模式 命题说明 --docx 命题说明.docx
+  python export_student_paper.py --清单 组卷清单.yaml --模式 组卷说明 --docx 组卷说明.docx
   python export_student_paper.py --清单 组卷清单.yaml --体检
   python export_student_paper.py --清单 组卷清单.yaml --均衡选项            # 答案分布诊断 + 重排方案
 
@@ -36,8 +36,8 @@
 
 输出：
   md／docx 学生卷 —— 卷头 + 题号重编（1．2．…）+ 题干原文；Word 版按《试卷排版规范》
-          成卷：A4、宋体 12pt、固定行距 24pt、选项两项一行、图片居中（图注紧随）、页脚页码域
-  md／docx 命题说明 —— 题目来源与考察角度（内部资料，不随试卷印发）：
+          成卷：A4、宋体 12pt、固定行距 24pt、选项四/两/一档自适应（定档不折行）、图片居中（图注紧随）、页脚页码域
+  md／docx 组卷说明 —— 题目来源与考察角度（内部资料，不随试卷印发）：
       一、试卷结构与命题思路（卷面结构／单元配比／能力维度／难度与答案分布）
       二、选择题命题细目　三、非选择题命题细目
       四、参考答案与评分标准　五、组卷处理说明与待办
@@ -59,10 +59,12 @@ from paperkit.images import (MD_IMG_ANY_RE, WK_IMG_ANY_RE, _is_img_ref, _repl_st
                              bundle_images, iter_img_refs, rewrite_img, _copy_img_refs)
 from paperkit.markup import (OPT_SPLIT, clean, extract_images, extract_tables,
                              is_tbl_slot, split_stem_opts)
-from paperkit.slots import (IMG_SLOT_RE, find_answer_slot, is_img_slot,
+from paperkit.slots import (IMG_SLOT_RE, find_answer_slot, group_opts, is_img_slot,
                             opts_md, reorder_opts)
-from paperkit.sections import (big_title, blanks_for, is_choice, rtype_of,
-                               section_marks, sub_scores)
+from paperkit.sections import (big_title, blanks_for, card_titles, cn_num,
+                               display_numbers, has_zones, is_choice, label_of,
+                               notes_lines, rtype_of, score_digest, section_marks,
+                               sub_scores, zone_groups, zone_title)
 from paperkit.md_render import compose_md_body, header_md, render_md
 from paperkit.spec import spec_lines
 from paperkit.balance import balance_options
@@ -83,7 +85,7 @@ except ImportError:
 #   markup     卷面文本清理、表格/图片摘除、选项拆分
 #   slots      占位符与作答空位、选项重排
 #   sections   题型判定、分值、大题标题、分节标记
-#   spec       命题说明的数据加工
+#   spec       组卷说明的数据加工
 #   md_render  md 卷渲染
 #   balance    答案分布均衡
 #   checkup    卷面体检
@@ -108,164 +110,20 @@ Q_TAIL = ("具有", "是", "有", "为", "表明", "反映", "体现", "说明",
 IMG_SLOT_RE = re.compile(r"\ue001IMG(\d+)\ue001")
 
 
-def rtype_of(r: dict) -> str:
-    return str(r["fm"].get("题型", "")).strip()
-
-
-def is_choice(r: dict) -> bool:
-    return rtype_of(r) == "选择题"
-
-
-def sub_scores(body: str, total, n: int) -> list:
-    """各小问分值：优先取设问末尾的「（X分）」；取不齐则把整题分值均分。"""
-    sc = [int(x) for x in re.findall(r"[（(]\s*(\d+)\s*分[^）)]*[）)]", body)]
-    if len(sc) == n:                                 # 只在数量吻合时采信，避免误抓材料里的分数
-        return sc
-    if isinstance(total, int) and total > 0 and n > 0:
-        base, rest = divmod(total, n)
-        return [base + (1 if i < rest else 0) for i in range(n)]
-    return [None] * n
-
-
-def blanks_for(score, fixed: int = 0) -> int:
-    """答题卡：某小问的留白行数。
-
-    fixed > 0 → 用固定行数（命令行 `--答题卡行数`）；
-    否则**按分值算**：约 2 分/行、下限 2 行（对齐参考卡「12 分题 ÷ 3 小问 = 每问 2 行」的实测密度）。
-    """
-    if fixed and fixed > 0:
-        return fixed
-    if not score or score <= 0:
-        return 2
-    return max(2, round(score / 2))
-
-
-def big_title(recs: list, choice: bool) -> str:
-    """大题标题（《试卷排版规范》§二）：选择题给「每小题X分，共Y分」，非选择题给总分。"""
-    from collections import Counter
-    part = [r for r in recs if is_choice(r) == choice]
-    tot = sum(int(r["分值"]) for r in part if str(r["分值"]).strip().isdigit())
-    if choice:
-        per = Counter(str(r["分值"]).strip() for r in part).most_common(1)[0][0]
-        if per.isdigit() and int(per) * len(part) == tot:      # 分值统一才写「每小题X分」
-            return f"一、选择题（每小题{per}分，共{tot}分）"
-        return f"一、选择题（共{len(part)}小题，{tot}分）"
-    return f"二、非选择题（共{tot}分）"
-
-
-def section_marks(recs: list) -> list:
-    """返回 [(卷面序号, 该处需插入的大题标题或 None), …]。"""
-    marks, switched = [], False
-    for n, r in enumerate(recs, 1):
-        if n == 1:
-            marks.append((n, big_title(recs, is_choice(r))))
-            switched = not is_choice(r)
-        elif not is_choice(r) and not switched and any(is_choice(x) for x in recs):
-            marks.append((n, big_title(recs, False)))
-            switched = True
-        else:
-            marks.append((n, None))
-    return marks
+# 题型判定 / 分值 / 标题 / 分节标记统一由 paperkit.sections 提供
+# （2026-12-06：删除本文件内的重复副本——两处逻辑并存时改一半等于没改）
 
 
 # ============================================================================
 # 五、md 卷
 # ============================================================================
 
-def header_md(man: dict) -> list:
-    out = []
-    if man.get("标题"):
-        out.append(f"# {man['标题']}")
-    if man.get("副标题"):
-        out.append(man["副标题"])
-    notes = man.get("说明") or []
-    if isinstance(notes, str):
-        notes = [notes]
-    if notes:
-        out.append("")
-        for i, n in enumerate(notes, 1):
-            out.append(f"{i}.{n}")          # 半角点，与题目「1．」区分
-    return out
-
-
-def compose_md_body(body: str, rec: dict) -> tuple:
-    """md 卷面加工：补作答括号 ＋ 选项重排（保留图片与题干原文，只规范化选项段）。
-
-    → (新正文, 新答案字母 或 None)
-    """
-    m = re.search(r"\((?:A|Ａ).*", body, re.S)
-    if not m:                                     # 非选择题：原样
-        return body, None
-    head, opt_src = body[:m.start()], m.group(0)
-    opts = [x.strip() for x in re.split(r"\((?:A|Ｂ|B|Ｃ|C|Ｄ|D)\)", opt_src)[1:]]
-    opts, new_ans = reorder_opts(opts, rec)
-    lines = head.split("\n")
-    idxs = [i for i, l in enumerate(lines) if l.strip()]
-    slot = find_answer_slot([lines[i].strip() for i in idxs], rec.get("括号"))
-    if slot >= 0 and idxs:
-        tgt = idxs[min(slot, len(idxs) - 1)]
-        lines[tgt] = lines[tgt].rstrip() + "（　　）"
-    return "\n".join(lines) + opts_md(opts) + "\n", new_ans
-
-
-def render_md(man: dict, recs: list, mode: str, mark_src: bool) -> str:
-    parts = header_md(man)
-    if parts:
-        parts.append("")
-    for n, mark in section_marks(recs):
-        if mark:
-            parts.append(f"**{mark}**")
-            parts.append("")
-        r = recs[n - 1]
-        body, new_ans = compose_md_body(rewrite_img(r["body"], r["vol"]), r)
-        r["_ans"] = new_ans if new_ans else r["fm"].get("答案", "")
-        no = f"{n}．"
-        if not is_choice(r) and str(r["分值"]).strip().isdigit():
-            no += f"（{r['分值']}分）"              # 非选择题分值紧随题号（§四）
-        if mark_src and mode == "学生" and r["来源括注"]:
-            no += str(r["来源括注"])                 # 来源括注紧跟题号后（§12.1）
-        parts.append(f"{no}{body.strip()}")
-        if mode == "教师":      # v4：命题说明已独立成文档，本分支不再触达（保留供复用）
-            fm = r["fm"]
-            tail = [f"**答案**：{r['_ans']}"]
-            jx = str(fm.get("解析", "") or "").strip()
-            if jx:
-                # 解析里可能内嵌图（实测 2024河南中考-01、2025河南中考-01）：
-                # 与题干重复的直接去掉（否则教师卷重出一遍），独有的保留并改写命名空间
-                # （v1.22.0：多形态识别，按 basename 比对；保留项统一改写标准 md 形态）
-                same = {ref.split("/")[-1] for ref, _ in iter_img_refs(r["body"])}
-
-                def _drop_md(m):
-                    p = m.group(1).strip().replace("\\", "/")
-                    if not _is_img_ref(p):
-                        return m.group(0)
-                    return "" if p.split("/")[-1] in same else _repl_std(p)
-
-                def _drop_wk(m):
-                    p = m.group(1).strip().replace("\\", "/")
-                    if not _is_img_ref(p):
-                        return m.group(0)
-                    return "" if p.split("/")[-1] in same else _repl_std(p)
-
-                jx = MD_IMG_ANY_RE.sub(_drop_md, jx)
-                jx = WK_IMG_ANY_RE.sub(_drop_wk, jx)
-                jx = jx.strip()
-                if jx:
-                    tail.append(f"**解析**：{rewrite_img(jx, r['vol'])}")
-            if r["来源括注"]:
-                tail.append(f"**来源**：{r['来源括注']}")
-            if r["角度"]:
-                tail.append(f"**考察角度**：{r['角度']}")
-            if r["备注"]:
-                tail.append(f"**备注**：{r['备注']}")
-            parts.append("")
-            parts.extend(tail)
-        parts.append("")
-    return "\n".join(parts).rstrip() + "\n"
+# md 卷渲染（header_md / compose_md_body / render_md）统一由 paperkit.md_render 提供。
+# 2026-12-06：删除本文件内的同名副本——本地 def 会**覆盖顶部 import**，改 paperkit 侧不生效。
 
 
 # ============================================================================
-# 五之二、命题说明（题目来源与考察角度）
+# 五之二、组卷说明（题目来源与考察角度）
 # ============================================================================
 
 
@@ -301,11 +159,11 @@ def render_md(man: dict, recs: list, mode: str, mark_src: bool) -> str:
 
 
 # ============================================================================
-# 五之四、命题说明 Word
+# 五之四、组卷说明 Word
 # ============================================================================
 
 def render_spec_docx(man: dict, recs: list, out: Path) -> None:
-    """命题说明 → Word（A4／宋体 12pt／固定行距 24pt／表内 10.5pt）。"""
+    """组卷说明 → Word（A4／宋体 12pt／固定行距 24pt／表内 10.5pt）。"""
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
     from docx.oxml.ns import qn
@@ -623,9 +481,9 @@ def render_docx(man: dict, recs: list, mode: str, out: Path,
     if man.get("副标题"):
         centered(man["副标题"], 12, False, before=0, after=4)
 
-    notes = man.get("说明") or []
-    if isinstance(notes, str):
-        notes = [notes]
+    notes = notes_lines(man, recs)               # 分区卷自动补「分值结构」一条
+    if not isinstance(notes, list):
+        notes = [notes] if notes else []
     if notes:
         para(doc, size=10.5, line=20, after=2, keepn=True)
         for i, n in enumerate(notes, 1):
@@ -636,9 +494,13 @@ def render_docx(man: dict, recs: list, mode: str, out: Path,
     # 题目
     for n, mark in section_marks(recs):
         r = recs[n - 1]
-        if mark:                                     # 大题标题（§二）
+        if mark:                                     # 大题标题（§二）／分区标题（考向卷）
             p = para(doc, before=6, after=2, keepn=True)
-            run(p, clean(mark), 12, True)
+            run(p, clean(mark["title"]), 12, True)
+            if mark.get("lead"):                     # 分区导语：【考向】…，标题下一行
+                q = para(doc, size=10.5, line=20, before=0, after=2, keepn=True)
+                q.paragraph_format.first_line_indent = Pt(21)   # 10.5pt × 2 字符
+                run(q, clean(mark["lead"]), 10.5)
         img_dir = out.parent / "images" / img_ns(r["vol"])
         stripped, imgs = extract_images(r["body"])
         stripped, tbls = extract_tables(stripped)
@@ -653,7 +515,7 @@ def render_docx(man: dict, recs: list, mode: str, out: Path,
             if slot >= 0:
                 lines[slot] += "（　　）"
 
-        no_txt = f"{n}．"
+        no_txt = f"{r.get('卷面题号') or n}．"        # 分区卷各考向内从 1 重编
         if rtype and rtype != "选择题" and str(r["分值"]).strip().isdigit():
             no_txt += f"（{r['分值']}分）"           # 非选择题分值紧随题号（§四）
         if mark_src and mode == "学生" and r["来源括注"]:
@@ -776,15 +638,11 @@ def render_docx(man: dict, recs: list, mode: str, out: Path,
             stem_paras += 1
             k += 1
         opt_lines = 0
-        if opts:                                     # 两项一行、A．全角顿点（§三/§12.4）
-            for i in range(0, len(opts) - 1, 2):
-                p = para(doc, before=0, after=0, keepn=(i + 2 < len(opts)))
-                run(p, f"{'ABCD'[i]}．{opts[i]}\u3000\u3000"
-                       f"{'ABCD'[i + 1]}．{opts[i + 1]}", 12)
-                opt_lines += 1
-            if len(opts) % 2:
-                p = para(doc, before=0, after=0)
-                run(p, f"{'ABCD'[len(opts) - 1]}．{opts[-1]}", 12)
+        if opts:                                     # 四项/两项/一项 三档，定档不折行（§三/§12.4）
+            groups = group_opts(opts)
+            for gi, grp in enumerate(groups):
+                p = para(doc, before=0, after=0, keepn=(gi + 1 < len(groups)))
+                run(p, "\u3000\u3000".join(f"{'ABCDEF'[i]}．{opts[i]}" for i in grp), 12)
                 opt_lines += 1
 
         # §10.1 靠右环绕收尾：图注（无图注则等高空段）补在**选项之后**——
@@ -804,7 +662,7 @@ def render_docx(man: dict, recs: list, mode: str, out: Path,
                 para(doc, size=1, line=max(2.0, need), after=0)
         para(doc, size=12, line=12, after=0)
 
-    # 答案卷：分页另起（v4：命题说明已独立成文档，本分支不再触达，保留供复用）
+    # 答案卷：分页另起（v4：组卷说明已独立成文档，本分支不再触达，保留供复用）
     if mode == "教师":
         doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
         centered(f"{man.get('卷名', '')}　参考答案", 14, True, before=0, after=6)
@@ -916,71 +774,99 @@ def render_card_body(doc, man, recs, per_row=10, blanks=0, inline=False):
             p = card_para(doc, size=14, align=WD_ALIGN_PARAGRAPH.CENTER, after=2, keepn=True)
             card_setrun(p.add_run(txt), 14, True, "黑体")
 
-    pairs = list(enumerate(recs, 1))
+    pairs = [(r.get("卷面题号") or n, r) for n, r in enumerate(recs, 1)]
     ch = [(n, r) for n, r in pairs if is_choice(r)]
     ot = [(n, r) for n, r in pairs if not is_choice(r)]
 
+    ch_title, ot_title = card_titles(recs)       # 分区卷 → 「选择题作答区」中性命名
+
+    def one_row_table(grp):
+        t = doc.add_table(rows=2, cols=len(grp) + 1)
+        t.style = "Table Grid"
+        t.alignment = WD_TABLE_ALIGNMENT.LEFT      # 分区卷多张小表：左对齐才齐整
+        t.autofit = False
+        for j in range(len(t.columns)):           # 首列 16mm、其余 14.4mm（照参考卡）
+            t.columns[j].width = Mm(16) if j == 0 else Mm(14.4)
+        for row in t.rows:
+            row.height = Mm(8.5)
+            for j, cell in enumerate(row.cells):
+                cell.width = Mm(16) if j == 0 else Mm(14.4)
+                cell.text = ""
+                cp = cell.paragraphs[0]
+                cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                pf = cp.paragraph_format
+                pf.line_spacing = Pt(20)
+                pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+                pf.space_before = pf.space_after = Pt(0)
+        card_setrun(t.cell(0, 0).paragraphs[0].add_run("题号"), 10.5)
+        card_setrun(t.cell(1, 0).paragraphs[0].add_run("答案"), 10.5)
+        for j, (qn_, _r) in enumerate(grp, 1):
+            card_setrun(t.cell(0, j).paragraphs[0].add_run(str(qn_)), 10.5)
+        card_para(doc, size=12, line=6, after=2)
+
     if ch:
         p = card_para(doc, after=2, keepn=True)
-        card_run(p, clean(big_title(recs, True)), 12)
-        for start in range(0, len(ch), per_row):
-            grp = ch[start:start + per_row]
-            t = doc.add_table(rows=2, cols=len(grp) + 1)
-            t.style = "Table Grid"
-            t.alignment = WD_TABLE_ALIGNMENT.CENTER
-            t.autofit = False
-            for j in range(len(t.columns)):           # 首列 16mm、其余 14.4mm（照参考卡）
-                t.columns[j].width = Mm(16) if j == 0 else Mm(14.4)
-            for row in t.rows:
-                row.height = Mm(8.5)
-                for j, cell in enumerate(row.cells):
-                    cell.width = Mm(16) if j == 0 else Mm(14.4)
-                    cell.text = ""
-                    cp = cell.paragraphs[0]
-                    cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                    pf = cp.paragraph_format
-                    pf.line_spacing = Pt(20)
-                    pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
-                    pf.space_before = pf.space_after = Pt(0)
-            card_setrun(t.cell(0, 0).paragraphs[0].add_run("题号"), 10.5)
-            card_setrun(t.cell(1, 0).paragraphs[0].add_run("答案"), 10.5)
-            for j, (qn_, _r) in enumerate(grp, 1):
-                card_setrun(t.cell(0, j).paragraphs[0].add_run(str(qn_)), 10.5)
-            card_para(doc, size=12, line=12, after=4)
+        card_run(p, clean(ch_title), 12)
+        # 分区卷：选择题表按分区切段，段前标分区名（学生按考向对号，不必自己猜）
+        segs = []
+        if has_zones(recs):
+            for z, rs in zone_groups([r for _n, r in ch]):
+                ids = {id(x) for x in rs}
+                segs.append((z, [(n, r) for n, r in ch if id(r) in ids]))
+        else:
+            segs = [(None, ch)]
+        for z, seg in segs:
+            if z:
+                pz = card_para(doc, size=10.5, line=16, after=1, keepn=True)
+                card_run(pz, clean(zone_title(recs, z, with_total=False)), 10.5)
+            for start in range(0, len(seg), per_row):
+                one_row_table(seg[start:start + per_row])
 
     if ot:
         p = card_para(doc, after=2, keepn=True)
-        card_run(p, clean(big_title(recs, False)), 12)
-        for n, r in ot:
-            subs = list(dict.fromkeys(
-                re.findall(r"[（(]\s*(\d+)\s*[）)]", r["body"])))
-            total = int(r["分值"]) if str(r["分值"]).strip().isdigit() else None
-            seg = []                                 # 本题占用的段落，用于「整题尽量同页」
+        card_run(p, clean(ot_title), 12)
+        # 分区卷：非选择题也按考向切段并标分区名——题号在区内重编，不标就分不清是哪一考向
+        segs_ot = []
+        if has_zones(recs):
+            for z, rs in zone_groups([r for _n, r in ot]):
+                ids = {id(x) for x in rs}
+                segs_ot.append((z, [(n, r) for n, r in ot if id(r) in ids]))
+        else:
+            segs_ot = [(None, ot)]
+        for z, seg_ot in segs_ot:
+            if z:
+                pz = card_para(doc, size=10.5, line=16, after=1, keepn=True)
+                card_run(pz, clean(zone_title(recs, z, with_total=False)), 10.5)
+            for n, r in seg_ot:
+                subs = list(dict.fromkeys(
+                    re.findall(r"[（(]\s*(\d+)\s*[）)]", r["body"])))
+                total = int(r["分值"]) if str(r["分值"]).strip().isdigit() else None
+                seg = []                                 # 本题占用的段落，用于「整题尽量同页」
 
-            def mk(size=12, line=24, after=0):
-                p = card_para(doc, size=size, line=line, after=after)
-                seg.append(p)
-                return p
+                def mk(size=12, line=24, after=0):
+                    p = card_para(doc, size=size, line=line, after=after)
+                    seg.append(p)
+                    return p
 
-            if not subs:                             # 无小问（论述题等开放题型）：按整题分值留白
-                p = mk()
-                card_run(p, f"{n}．", 12)
-                for _ in range(max(blanks_for(total, blanks), 6)):
-                    mk()
-                mk(size=12, line=12)
-            else:
-                scores = sub_scores(r["body"], total, len(subs))
-                for si, sub in enumerate(subs):
-                    label = f"{n}．" if si == 0 else ""
+                if not subs:                             # 无小问（论述题等开放题型）：按整题分值留白
                     p = mk()
-                    card_run(p, f"{label}（{sub}）", 12)
-                    for _ in range(blanks_for(scores[si], blanks)):
+                    card_run(p, f"{n}．", 12)
+                    for _ in range(max(blanks_for(total, blanks), 6)):
                         mk()
-                mk(size=12, line=12)
-            # 「同一题的若干小问尽量同页」（方便批改）：除末段外全部「与下段同页」，
-            # 整题放不下时整体下移，不会把 (1) 留在上页、其余甩到下页
-            for p in seg[:-1]:
-                p.paragraph_format.keep_with_next = True
+                    mk(size=12, line=12)
+                else:
+                    scores = sub_scores(r["body"], total, len(subs))
+                    for si, sub in enumerate(subs):
+                        label = f"{n}．" if si == 0 else ""
+                        p = mk()
+                        card_run(p, f"{label}（{sub}）", 12)
+                        for _ in range(blanks_for(scores[si], blanks)):
+                            mk()
+                    mk(size=12, line=12)
+                # 「同一题的若干小问尽量同页」（方便批改）：除末段外全部「与下段同页」，
+                # 整题放不下时整体下移，不会把 (1) 留在上页、其余甩到下页
+                for p in seg[:-1]:
+                    p.paragraph_format.keep_with_next = True
 
 
 def render_answer_card(man: dict, recs: list, out: Path,
@@ -1165,8 +1051,8 @@ def export_by_volume(args) -> int:
     if total == 0:
         print("[失败] 未选到任何题目", file=sys.stderr)
         return 1
-    if args.模式 == "命题说明":
-        print("[失败] 命题说明须用清单驱动：--清单 <组卷清单.yaml> --模式 命题说明",
+    if args.模式 in ("组卷说明", "命题说明"):
+        print("[失败] 组卷说明须用清单驱动：--清单 <组卷清单.yaml> --模式 组卷说明",
               file=sys.stderr)
         return 1
     out = Path(args.输出) if args.输出 else (
@@ -1211,13 +1097,13 @@ def main():
     ap.add_argument("--学段", choices=["初中", "高中"])
     ap.add_argument("--类别", choices=["中考真题", "中考模拟题", "阶段测试", "高考真题", "高考模拟题"])
     ap.add_argument("--题型")
-    ap.add_argument("--模式", choices=["学生", "命题说明"], default="学生",
-                    help="学生=干净学生卷（默认）；命题说明=题目来源与考察角度"
+    ap.add_argument("--模式", choices=["学生", "组卷说明", "命题说明"], default="学生",
+                    help="学生=干净学生卷（默认）；组卷说明=题目来源与考察角度"
                          "（内部资料：卷面结构／单元配比／能力维度／难度与答案分布／"
-                         "命题细目表／参考答案／组卷处理说明）")
+                         "细目表／参考答案／组卷处理说明）。「命题说明」为旧名，仍接受")
     ap.add_argument("--输出")
     ap.add_argument("--排序", choices=["路径", "id"], default="id")
-    ap.add_argument("--来源标注", action="store_true", help="[兼容] 命题说明附原卷来源（现恒附）")
+    ap.add_argument("--来源标注", action="store_true", help="[兼容] 组卷说明附原卷来源（现恒附）")
     ap.add_argument("--标来源", action="store_true",
                     help="学生卷在末行附来源括注（近5年中考真题等）")
     ap.add_argument("--docx", help="另出 Word 卷到该路径")
@@ -1252,6 +1138,9 @@ def main():
     recs, miss = resolve_items(items, index)
     if not recs:
         raise SystemExit("[失败] 全部条目均未定位到题目")
+    no_map = display_numbers(recs)              # 卷面题号：分区卷各考向内从 1 重编
+    for r in recs:
+        r["卷面题号"] = no_map[id(r)]
     for r in recs:
         if r["yaml_err"]:
             print(f"[警告] {r['path'].name}：{r['yaml_err']}")
@@ -1272,13 +1161,14 @@ def main():
     if args.体检:
         return 0
 
-    is_spec = args.模式 == "命题说明"
+    is_spec = args.模式 in ("组卷说明", "命题说明")
+    mode_label = "组卷说明" if is_spec else args.模式
     vol_title = man.get("卷名") or "组卷"
     out = Path(args.输出) if args.输出 else None
     if out is None:
         base = Path(args.清单).parent
-        out = base / (f"{vol_title}_命题说明.md" if is_spec else f"{vol_title}_学生版.md")
-    # 图片：md 与 docx 各自所在目录都要有（两者目录可能不同）；命题说明纯文字，不打包
+        out = base / (f"{vol_title}_组卷说明.md" if is_spec else f"{vol_title}_学生版.md")
+    # 图片：md 与 docx 各自所在目录都要有（两者目录可能不同）；组卷说明纯文字，不打包
     if not is_spec:
         targets = {out.parent}
         if args.docx:
@@ -1294,7 +1184,7 @@ def main():
         out.write_text("\n".join(spec_lines(man, recs)).rstrip() + "\n", encoding="utf-8")
     else:
         out.write_text(render_md(man, recs, args.模式, args.标来源), encoding="utf-8")
-    print(f"[导出] {out}（{len(recs)} 题，{args.模式}）")
+    print(f"[导出] {out}（{len(recs)} 题，{mode_label}）")
 
     inline = args.答题卡位置 == "卷末" and not is_spec
     if args.docx:
@@ -1305,7 +1195,7 @@ def main():
             render_docx(man, recs, args.模式, dx, args.标来源, args.图片宽, args.图靠右,
                         card_inline=inline,
                         card_per_row=args.答题卡每行, card_blanks=args.答题卡行数)
-        print(f"[导出] {dx}（{len(recs)} 题，{args.模式}）")
+        print(f"[导出] {dx}（{len(recs)} 题，{mode_label}）")
 
     card = Path(args.答题卡) if args.答题卡 else None
     if card is None and args.docx and not args.无答题卡 and not inline and not is_spec:

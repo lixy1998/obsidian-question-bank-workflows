@@ -41,19 +41,75 @@ def load_manifest(path: Path) -> dict:
     return data
 
 
+ZONE_KEYS = ("名称", "导语", "前缀", "显示小计")
+
+
+def _as_item(x) -> dict:
+    """单条题目归一为 dict（str → {'id': …}）。"""
+    if isinstance(x, str):
+        return {"id": x.strip()}
+    if isinstance(x, dict):
+        return dict(x)
+    raise SystemExit(f"[失败] 清单条目格式不支持：{x!r}")
+
+
+def _zone(name, idx, meta=None) -> dict:
+    z = {"序号": idx, "名称": str(name or "").strip(),
+         "导语": "", "前缀": "考向", "显示小计": False}
+    for k in ZONE_KEYS:
+        if meta and meta.get(k) not in (None, ""):
+            z[k] = meta[k]
+    return z
+
+
 def norm_items(man: dict) -> list:
-    """清单条目统一为 dict（str → {'id': …}）。"""
+    """清单条目统一为 dict，并给每题挂上分区信息（`_zone`，无分区时为 None）。
+
+    两种分区写法（等价，内部归一到 `_zone`）：
+    - 顶层 `分区:` 列表——每区含 名称/导语/前缀/显示小计 + 题目；推荐写法。
+    - 项内 `组:`——相邻同名归并为同一区（全卷须每项都写，缺项直接报错）。
+    都没有 → 题型二分（现行行为，完全兼容）。
+    """
     raw = man.get("题目") or man.get("questions") or []
+    zones = man.get("分区") or man.get("考向")
+
+    if isinstance(zones, list) and zones:
+        out = []
+        for zi, z in enumerate(zones, 1):
+            if not isinstance(z, dict):
+                raise SystemExit(f"[失败] 清单「分区」第 {zi} 项应为映射：{z!r}")
+            meta = {k: z[k] for k in ZONE_KEYS if k in z}
+            if not str(meta.get("名称") or "").strip():
+                raise SystemExit(f"[失败] 清单「分区」第 {zi} 项缺「名称」")
+            zinfo = _zone(meta["名称"], zi, meta)
+            qs = z.get("题目") or z.get("questions") or []
+            if not isinstance(qs, list):
+                raise SystemExit(f"[失败] 分区「{meta['名称']}」的「题目」应为列表")
+            if not qs:
+                raise SystemExit(f"[失败] 分区「{meta['名称']}」下没有任何题目")
+            for x in qs:
+                it = _as_item(x)
+                it.pop("组", None)
+                it["_zone"] = zinfo
+                out.append(it)
+        if not out:
+            raise SystemExit("[失败] 清单「分区」下没有任何题目")
+        return out
+
     if not isinstance(raw, list):
         raise SystemExit("[失败] 清单的「题目」应为列表")
-    out = []
-    for x in raw:
-        if isinstance(x, str):
-            out.append({"id": x.strip()})
-        elif isinstance(x, dict):
-            out.append(dict(x))
+    out = [_as_item(x) for x in raw]
+    znames = {}
+    for it in out:
+        g = str(it.pop("组", "") or "").strip()
+        if g:
+            znames.setdefault(g, len(znames) + 1)
+            it["_zone"] = _zone(g, znames[g])
         else:
-            raise SystemExit(f"[失败] 清单条目格式不支持：{x!r}")
+            it["_zone"] = None
+    if znames and any(not it["_zone"] for it in out):
+        raise SystemExit("[失败] 用项内「组:」写法时须每项都写组名（否则无法判定归属）；"
+                         "或改用顶层「分区:」写法")
     return out
 
 
@@ -97,6 +153,7 @@ def resolve_items(items: list, index: dict, strict: bool = True) -> tuple:
             "选项序": it.get("选项序") or it.get("order"),
             "括号": it.get("括号"),
             "备注": it.get("备注", ""), "yaml_err": err, "定位提示": why,
+            "分区": it.get("_zone"),                 # 分区编次（考向/板块）；题型二分时为 None
         })
     if miss and strict:
         print(f"[警告] {len(miss)} 条未定位：")

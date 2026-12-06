@@ -4,7 +4,7 @@
 用法：
     python fix_table_render.py                      # 全库 dry-run
     python fix_table_render.py --apply              # 执行（逐文件备份）
-    python fix_table_render.py --vault "D:/X/TNote" # 指定库
+    python fix_table_render.py --vault "<库根>"        # 指定库（跨机勿写死）
     python fix_table_render.py --only blank         # 只修第一类
     python fix_table_render.py --only quote         # 只修第二类
 ⚠ 遍历时跳过一切点开头目录：库根的 .agents/.codebuddy 是指向 skill 本体的 junction
@@ -48,7 +48,7 @@ SKIP_PARTS = {".trash", "_备份"}
 def load_vault(explicit=None):
     """vault 定位——必须与其它脚本同源（TNOTE_VAULT > skill_config.json）。
 
-    2026-11-23 修：旧实现硬编码 `D:/Documents/TNote`，**绕过 TNOTE_VAULT**——
+    修（2026-11-23）：旧实现硬编码库根绝对路径，**绕过 TNOTE_VAULT**——
     测试里指向临时库却实际扫写真库（`--apply` 时尤其危险）。
     """
     if explicit:

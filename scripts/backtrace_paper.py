@@ -4,7 +4,7 @@
 场景：手上只有一份已经出好的卷子（docx / md / 文字版 pdf），题库里也已录入过这些题，
 要还原出可复用的组卷清单（交给 export_student_paper.py 重出、微调、换题、配答题卡）。
 
-做法（不依赖任何命题说明）：
+做法（不依赖任何组卷说明）：
   1. 读成品卷 → 按题号切题（自动跳过卷头说明区：题号须从 1 起严格递增）
   2. 每题取「题干」规范化（剥掉题号/分值/选项/作答括号/标点空白）
   3. **全库题干匹配**（difflib）→ 取最高分为命中，低分题列出候选供人工确认
@@ -89,7 +89,12 @@ def read_pdf_lines(path: Path) -> list:
 
 
 Q_HEAD = re.compile(r"^\s*(\d{1,2})\s*[．.、]\s*(.*)")     # 不锚 $：行内可能残留软换行
-SEC_HEAD = re.compile(r"^\s*[一二三四五六七八九十]\s*、")   # 大题标题：一、选择题／二、非选择题
+SEC_HEAD = re.compile(r"^\s*\**\s*[一二三四五六七八九十]\s*、")   # 大题标题：一、选择题／二、非选择题
+# 分区标题（考向卷）：`考向一　史料的分级与辨析`（md 里可能带 `**…**`，可带「（5题，共14分）」小计）
+ZONE_HEAD = re.compile(
+    r"^\s*\**\s*(考向|板块|专题|主题)\s*([一二三四五六七八九十\d]+)\s*[\u3000 \t]+(.+?)"
+    r"\s*(?:[（(]\s*\d+\s*题[，,]\s*共\s*\d+\s*分\s*[）)])?\s*\**\s*$")
+ZONE_LEAD = re.compile(r"^\s*\**\s*【(?:考向|板块|专题|主题)】")   # 分区导语行，不入题文
 INVISIBLE = "\u200b\u200c\u200d\ufeff\u2060\u00ad"          # 零宽/软连字符等，会让 ^\s* 失配
 
 
@@ -106,8 +111,10 @@ def _clean_line(s: str) -> str:
     return s.strip()
 
 
-def split_questions(lines: list) -> list:
+def split_questions(lines: list, zone_out: dict = None) -> list:
     """按「题号．」切题 → [(题号, 全文)]。
+
+    传入 `zone_out`（dict）时，顺带记录「题号 → 分区名」（考向卷）；题型卷留空。
 
     ⚠ 三个必须（2026-09-25 实测逐条踩过）：
     ① 题号须从当前计数 +1 **严格递增**；
@@ -121,16 +128,28 @@ def split_questions(lines: list) -> list:
     """
     out_pre, out_post, cur, cur_no = [], [], [], 0
     sec_seen = False
+    cur_zone = None                                  # 当前分区名（考向卷）；题型卷为 None
 
     def flush():
         if cur_no and cur_no > 0 and cur:
             (out_post if sec_seen else out_pre).append(
                 (cur_no, "\n".join(cur).strip()))
+            if zone_out is not None:
+                zone_out.append(cur_zone)      # 与切题结果同序（分区卷题号会跨区重复）
 
     for raw in lines:
         line = _clean_line(raw)
+        mz = ZONE_HEAD.match(line)                   # 分区标题：切段并记区名
+        if mz:
+            flush()
+            cur_zone = mz.group(3).strip()
+            cur_no, cur, sec_seen = -1, [], True     # -1：下一题接受任意题号
+            continue
+        if ZONE_LEAD.match(line):                    # 分区导语【考向】…：丢弃
+            continue
         if SEC_HEAD.match(line):
             flush()
+            cur_zone = None
             cur_no, cur, sec_seen = -1, [], True     # -1：下一题接受任意题号
             continue
         m = Q_HEAD.match(line)
@@ -329,10 +348,13 @@ def main():
     else:
         raise SystemExit(f"[失败] 不支持的格式：{suffix}（支持 .docx/.md/.pdf）")
 
-    qs = split_questions(drop_header_notes(lines))
+    zone_list = []
+    qs = split_questions(drop_header_notes(lines), zone_list)
     if len(qs) < 2:
         raise SystemExit("[失败] 未切出成卷题目——请确认是文字版卷面（扫描件需先 MinerU 提取）")
     print(f"[读卷] {src.name}：切出 {len(qs)} 题")
+    if any(zone_list):
+        print(f"[分区] 识别到 {len({z for z in zone_list if z})} 个考向，清单将按分区输出")
 
     db = build_db()
     print(f"[题库] {len(db)} 题（索引已建）")
@@ -340,7 +362,7 @@ def main():
 
     ok, low = [], []
     print("\n=== 逐题匹配 ===")
-    for no, text in qs:
+    for qi, (no, text) in enumerate(qs):
         cands = match_stem(stem_only(text), parse_options(text), db, args.候选数)
         if not cands:
             low.append((no, text, []))
@@ -358,7 +380,7 @@ def main():
         print(f"{no:>3}  {flag} {score:.2f}  {rec['id']}"
               + (f"  选项序={order}" if order else "") + ans_diff)
         if score >= args.阈值:
-            ok.append({"no": no, "id": rec["id"], "选项序": order,
+            ok.append({"pos": qi, "no": no, "id": rec["id"], "选项序": order,
                        "分值": rec["分值"], "原答案": rec["ans"],
                        "卷面答案": paper_ans.get(no, "")})
         else:
@@ -376,12 +398,9 @@ def main():
 
     vol = args.卷名 or re.sub(r"[_（(].*$", "", src.stem)
     out = Path(args.输出) if args.输出 else src.with_name(f"{vol}_清单.yaml")
-    man = {"卷名": vol, "题目": []}
-    by_no = {x["no"]: x for x in ok}
-    for no, _text in qs:
-        x = by_no.get(no)
-        if not x:
-            continue
+    by_pos = {x["pos"]: x for x in ok}
+
+    def item_of(x):
         item = {"id": x["id"]}
         if args.带题号:
             item["序号"] = x["no"]
@@ -389,14 +408,39 @@ def main():
             item["分值"] = x["分值"]
         if x["选项序"]:
             item["选项序"] = x["选项序"]
-        man["题目"].append(item)
+        return item
+
+    if any(zone_list):                              # 考向卷：还原为「分区:」结构，可直接重出
+        man = {"卷名": vol, "组卷模式": "分区", "分区": []}
+        seq = 0
+        for qi, (no, _text) in enumerate(qs):
+            x = by_pos.get(qi)
+            if not x:
+                continue
+            seq += 1
+            z = zone_list[qi] or "未分区"           # 题号在各区内重复，必须按切题位置取区名
+            if not man["分区"] or man["分区"][-1]["名称"] != z:
+                man["分区"].append({"名称": z, "题目": []})
+            item = item_of(x)
+            item["序号"] = seq                      # 全局顺序号（登记/去重口径，全卷唯一）
+            item["分区题号"] = x["no"]               # 卷面题号（各考向内从 1）
+            man["分区"][-1]["题目"].append(item)
+        n_items = sum(len(z["题目"]) for z in man["分区"])
+    else:
+        man = {"卷名": vol, "题目": []}
+        for qi, (no, _text) in enumerate(qs):
+            x = by_pos.get(qi)
+            if not x:
+                continue
+            man["题目"].append(item_of(x))
+        n_items = len(man["题目"])
     if yaml is None:
         out = out.with_suffix(".json")
         out.write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     else:
         out.write_text(yaml.safe_dump(man, allow_unicode=True, sort_keys=False),
                        encoding="utf-8")
-    print(f"[输出] {out}（{len(man['题目'])} 题）")
+    print(f"[输出] {out}（{n_items} 题）")
     if low:
         print("       ⚠ 以下题号未写入清单，需人工确认后补："
               + "、".join(str(n) for n, _, _ in low))
