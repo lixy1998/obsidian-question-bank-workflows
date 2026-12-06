@@ -470,7 +470,9 @@ def _save_pic(sh, img_dir, q, seq):
             return None
         print(f"[格式] 第 {q} 题 {ext} → png（Obsidian 不显示 {ext}）", file=sys.stderr)
         blob, ext = png, "png"
-    name = f"{q:02d}_{seq}.{ext}"
+    # 命名与 import_from_md.renumb_imgs 一致：`{题号}_{n}`，题号不补零，
+    # 否则回填后引用会变成 `images/5_1.png` 而文件叫 `05_1.png`，直接断图。
+    name = f"{q}_{seq}.{ext}"
     (img_dir / name).write_bytes(blob)
     return name
 
