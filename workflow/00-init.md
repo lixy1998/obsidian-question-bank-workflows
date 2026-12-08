@@ -11,6 +11,7 @@
 3. **兼容通道（可选）**：环境变量 `TNOTE_VAULT` 优先级最高（Windows `setx TNOTE_VAULT "<你的vault路径>"`；macOS/Linux 写入 shell 配置）
 4. **Python 依赖**（起统一声明在 `<skill>/requirements.txt`）：
    - 核心流程（写 JSON → gen → scan → export → 分析统计）只需 `pyyaml`
+   - **`pyyaml` 缺失的边界**：`qb_profile.py`（`--show/--validate/--check/--sync`）会用内置子集解析器读库内配置并提示一次，故「改了 `stages`/`books` 却看不到效果」的排查不受影响；但**题库读写（frontmatter 解析）仍硬依赖 pyyaml**，其余脚本入口预检不过会以退出码 3 结束并给出安装引导，不会静默跑出半份结果
    - 链路B 扩展（可选）：`python-docx`（docx 直读 / Word 卷导出）、`pymupdf`（PDF 补图）；图片修复另需 `numpy` / `opencv-python` / `Pillow`。（**PPT/pptx 无内置脚本**：自行转 docx/PDF 或自写 `python-pptx` 提取代码）
    - **一条命令装齐**：`pip install -r <skill>/requirements.txt`（只装核心：`pip install pyyaml`）
    - **先探测解释器，再决定**：脚本会做依赖预检——缺包时打印「请安装依赖后重试」的中文提示并以退出码 3 结束，不再吐裸 traceback。**不要默认假设系统 `python` 已装 pyyaml**（实测常见只有 python-docx），受管环境一般有自带解释器（如 `~/.workbuddy/binaries/python/envs/default/python.exe`），可用它直接跑全部脚本

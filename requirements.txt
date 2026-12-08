@@ -8,6 +8,8 @@
 
 # ---- 核心（缺了核心流程跑不了，必装）----
 pyyaml>=6.0            # YAML frontmatter 解析：qb_schema / scan / gen / export 全靠它
+#                       ⚠ 缺它时仅「库内配置读取」可用内置子集解析兜底（qb_profile.py），
+#                         题库读写仍需 pyyaml——脚本入口预检不过即退出，不会静默跑半份结果
 
 # ---- 可选：按链路需要装 ----
 python-docx>=1.1       # 链路B：docx 直读（read_docx.py）、Word 卷导出（export_student_paper.py --docx）

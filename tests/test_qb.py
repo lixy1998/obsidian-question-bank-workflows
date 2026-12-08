@@ -2068,6 +2068,73 @@ class TestProfileConfig(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-400:])
         self.assertEqual(r.stdout.strip(), "判断题")
 
+    # ---- 无 pyyaml 兜底（v1.53.1）：配置读取不得静默回落 ----
+
+    def test_简易解析器与pyyaml等价(self):
+        """内置子集解析器必须与 pyyaml 结果一致——否则兜底会悄悄改掉用户口径。
+
+        对拍三份真实文本：两份内置默认的 dump、两份库内实际配置（存在才比）。
+        """
+        import yaml
+        p = self.p
+        cases = {
+            "DEFAULT_PROFILE": (yaml.safe_dump(p.DEFAULT_PROFILE, allow_unicode=True,
+                                               sort_keys=False, default_flow_style=False),
+                                p.DEFAULT_PROFILE),
+            "DEFAULT_REGIONS": (yaml.safe_dump(p.DEFAULT_REGIONS, allow_unicode=True,
+                                               sort_keys=False, default_flow_style=False),
+                                p.DEFAULT_REGIONS),
+        }
+        for name, (text, want) in cases.items():
+            self.assertEqual(p._mini_load(text), want, "%s 对拍不一致" % name)
+        # mini_dump 的输出须同时能被 pyyaml 与本解析器读回（播种链路的两端）
+        for name, (_, base) in cases.items():
+            dumped = p._mini_dump(base)
+            self.assertEqual(yaml.safe_load(dumped), base, "%s mini_dump→pyyaml 往返失败" % name)
+            self.assertEqual(p._mini_load(dumped), base, "%s mini_dump→mini_load 往返失败" % name)
+
+    def test_子集解析器遇语法错误抛错(self):
+        """半解析比不解析更危险：flow 括号未闭合必须抛错，让调用方回落内置。"""
+        for bad in ("types: [未闭合", "types: {未闭合", "types: ["):
+            with self.assertRaises(ValueError, msg="未拦截：%s" % bad):
+                self.p._mini_load(bad)
+
+    def _yaml_stub(self):
+        """造一个「pyyaml 未安装」的 PYTHONPATH 桩目录（import yaml 即抛 ImportError）。"""
+        d = self.vault / "_noyaml"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "yaml.py").write_text('raise ImportError("pyyaml 未安装（测试桩）")\n',
+                                   encoding="utf-8")
+        return d
+
+    def test_无pyyaml时仍按库内配置读取(self):
+        """旧实现：缺 pyyaml 时 `--show` 仍显示「← 库内文件」，值却是内置默认——
+        排错时被它骗过。兜底解析后须真的读到库内值，并给出一次明确提示。"""
+        self._write("profile.md", "stages:\n- 初中\nbooks:\n- 7上\n- 7下\n"
+                                  "- 8上\n- 8下\n- 9上\n- 9下\n")
+        env = sub_env(self.vault)
+        env["PYTHONPATH"] = str(self._yaml_stub())
+        r = subprocess.run([PY, str(SCRIPTS / "qb_profile.py"), "--dump-defaults"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           cwd=str(SCRIPTS), env=env)
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        data = json.loads(r.stdout)
+        self.assertEqual(data["profile"]["books"],
+                         ["7上", "7下", "8上", "8下", "9上", "9下"],
+                         "缺 pyyaml 时库内 books 未生效（被静默回落内置）")
+        self.assertIn("未装 pyyaml", r.stderr, "兜底解析须留一次提示，不能悄悄换实现")
+
+    def test_无pyyaml时题库脚本明确报缺依赖(self):
+        """兜底只覆盖「读配置」；题库读写（frontmatter 解析）仍硬依赖 pyyaml，
+        入口须给出安装引导并非零退出——不能静默跑出半份结果。"""
+        env = sub_env(self.vault)
+        env["PYTHONPATH"] = str(self._yaml_stub())
+        r = subprocess.run([PY, str(SCRIPTS / "gen_index.py"), "--dry-run"],
+                           capture_output=True, text=True, encoding="utf-8",
+                           cwd=str(SCRIPTS), env=env)
+        self.assertNotEqual(r.returncode, 0, "缺 pyyaml 时 gen_index 不应静默成功")
+        self.assertIn("pyyaml", r.stdout + r.stderr)
+
 
 class TestReadPptx(unittest.TestCase):
     """链路C：pptx 课件直读（一页一题）。程序化造件，不依赖真实课件。"""

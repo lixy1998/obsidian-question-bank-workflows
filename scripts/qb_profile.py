@@ -178,6 +178,260 @@ def _warn(msg: str):
         print(msg, file=sys.stderr)
 
 
+# ==== 无 pyyaml 兜底：YAML 子集解析与输出 ====
+# 为什么要有（v1.53.1 起）：库内配置（profile.md / regions.md）是本技能「按学段适配」
+# 的开关，但 pyyaml 缺失时旧实现**整份忽略库内配置**、只在 stderr 留一行告警就回落内置——
+# 用户改了 stages/books 等于白改。本技能发布到技能市场后由不同学段用户安装，
+# 指望他们先装依赖并不现实（系统 Python 常只带 python-docx）。
+#
+# 覆盖面：**播种模板产出的形态**（block 映射/序列、序列套序列、纯标量），另兼容常见的
+# 整行/行尾注释、单双引号值、单行 flow 列表与映射。超出子集一律抛 ValueError，
+# 由 _read_yaml 的调用方回落内置并告警——**绝不静默半解析**（半解析比不解析更危险：
+# 用户会以为改动生效了，实际某几项被悄悄丢掉）。
+
+MINI_NOTICE = ("[提示] 未装 pyyaml，改用内置简易 YAML 解析（覆盖播种模板形态；"
+               "手写的复杂 YAML 请 pip install pyyaml）")
+
+
+def _mini_strip_comment(line: str) -> str:
+    """去整行/行尾注释：`#` 仅在行首或空白之后、且不在引号内才算注释。"""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i]
+    return line
+
+
+def _mini_split(s: str) -> list:
+    """按顶层逗号切分（引号与括号内的逗号不切）——供单行 flow 列表/映射。"""
+    parts, buf, depth, quote = [], [], 0, None
+    for ch in s:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in "[{(":
+            depth += 1
+        elif ch in "]})":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    tail = "".join(buf)
+    if tail.strip() or parts:
+        parts.append(tail)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _mini_scalar(s: str):
+    """标量子集：引号串、flow 列表/映射、bool、null、int、float，其余原样作字符串。
+
+    ⚠ 判定顺序有讲究：`2024版`、`^ {2,}- ((?:…`、`^(初中|高中)-` 这类值必须留在字符串，
+    故只在**整串**匹配时才转数字/布尔；引号内的内容一律当字符串，不再二次解释。
+    """
+    s = s.strip()
+    if not s:
+        return None
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
+        inner = s[1:-1]
+        return inner.replace(s[0] * 2, s[0]) if s[0] == "'" else inner
+    # flow 开括号未闭合 → 与 pyyaml 同口径视为语法错误（抛错由调用方回落，不猜）
+    if s[0] in "[{" and s[-1] not in "]}":
+        raise ValueError(f"括号不成对：{s}")
+    if s[0] == "[" and s[-1] == "]":
+        return [_mini_scalar(x) for x in _mini_split(s[1:-1])]
+    if s[0] == "{" and s[-1] == "}":
+        out = {}
+        for part in _mini_split(s[1:-1]):
+            k, _, v = part.partition(":")
+            out[_mini_scalar(k)] = _mini_scalar(v)
+        return out
+    low = s.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"[-+]?\d+", s):
+        return int(s)
+    if re.fullmatch(r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?", s) and re.search(r"[.eE]", s):
+        return float(s)
+    return s
+
+
+def _mini_rows(text: str) -> list:
+    """文本 → [(缩进, 内容)]，并规范化两类常见写法（便于后续统一递归）：
+
+    - `- - 0`（序列套序列）→ 拆成 `-` + 缩进 +2 的 `- 0`
+    - `- 名称: 值`（序列项内联映射）→ 拆成 `-` + 缩进 +2 的 `名称: 值`
+    """
+    rows = []
+    for raw in text.replace("\t", "    ").splitlines():
+        line = _mini_strip_comment(raw).rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        content = line.strip()
+        m = re.match(r"^- (\S.*)$", content)
+        if m and (m.group(1).startswith("- ") or re.match(r"^[^\s:]+:\s", m.group(1))):
+            rows.append((indent, "-"))
+            rows.append((indent + 2, m.group(1)))
+        else:
+            rows.append((indent, content))
+    return rows
+
+
+def _mini_seq(rows, i, indent):
+    out = []
+    while i < len(rows):
+        ind, content = rows[i]
+        if ind < indent:
+            break
+        if ind > indent:
+            raise ValueError(f"序列缩进异常：{content}")
+        if not (content == "-" or content.startswith("- ")):
+            break
+        rest = content[2:].strip() if content.startswith("- ") else ""
+        if not rest:
+            if i + 1 < len(rows) and rows[i + 1][0] > ind:
+                val, i = _mini_block(rows, i + 1, rows[i + 1][0])
+                out.append(val)
+            else:
+                out.append(None)
+                i += 1
+            continue
+        out.append(_mini_scalar(rest))
+        i += 1
+    return out, i
+
+
+def _mini_map(rows, i, indent):
+    out = {}
+    while i < len(rows):
+        ind, content = rows[i]
+        if ind < indent:
+            break
+        if ind > indent:
+            raise ValueError(f"映射缩进异常：{content}")
+        if content == "-" or content.startswith("- "):
+            break
+        m = re.match(r"^(.+?):(?:\s+(.*))?$", content)
+        if not m:
+            raise ValueError(f"无法解析的行：{content}")
+        key = m.group(1).strip()
+        if len(key) >= 2 and key[0] == key[-1] and key[0] in "'\"":
+            key = key[1:-1]
+        val = (m.group(2) or "").strip()
+        i += 1
+        if val:
+            out[key] = _mini_scalar(val)
+            continue
+        # 空值 → 子块：更深缩进，或**与键同缩进**的序列（YAML 允许，播种模板即此写法）
+        if i < len(rows) and (rows[i][0] > ind
+                              or (rows[i][0] == ind
+                                  and (rows[i][1] == "-" or rows[i][1].startswith("- ")))):
+            child, i = _mini_block(rows, i, rows[i][0])
+            out[key] = child
+        else:
+            out[key] = None
+    return out, i
+
+
+def _mini_block(rows, i, indent):
+    content = rows[i][1]
+    if content == "-" or content.startswith("- "):
+        return _mini_seq(rows, i, indent)
+    return _mini_map(rows, i, indent)
+
+
+def _mini_load(text: str) -> dict:
+    """YAML 子集解析（pyyaml 缺失时兜底）。解析不完整即抛错，绝不返回半份配置。"""
+    rows = _mini_rows(text)
+    if not rows:
+        return {}
+    data, i = _mini_block(rows, 0, rows[0][0])
+    if i != len(rows):
+        raise ValueError(f"第 {i + 1} 行起无法归属任何键（{rows[i][1]}）")
+    if not isinstance(data, dict):
+        raise ValueError("顶层须为映射（key: value）")
+    # 覆盖度自检：原文字面出现的**顶层**键（缩进 0），必须都进了结果——否则视为解析不完整
+    literal = {m.group(1) for m in
+               (re.match(r"^([A-Za-z_][\w]*):", c) for ind, c in rows if ind == 0) if m}
+    lost = literal - set(data)
+    if lost:
+        raise ValueError(f"顶层键未被解析：{'、'.join(sorted(lost))}")
+    return data
+
+
+def _mini_scalar_out(v) -> str:
+    """标量 → 文本（必要时加单引号，保证能被 pyyaml / 本解析器原样读回）。"""
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, list):
+        return "[" + ", ".join(_mini_scalar_out(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}: {_mini_scalar_out(x)}" for k, x in v.items()) + "}"
+    s = str(v)
+    need_quote = (s == "" or s[0] in "-?[{#&*!|>'\"%@`" or ": " in s or s.endswith(":")
+                  or s.lower() in ("true", "false", "null", "yes", "no", "on", "off")
+                  or re.fullmatch(r"[-+]?\d+(?:\.\d+)?", s))
+    if need_quote:
+        return "'" + s.replace("'", "''") + "'"
+    return s
+
+
+def _mini_dump(data, indent: int = 0) -> str:
+    """dict/list → block YAML（供无 pyyaml 时 `--sync` 播种）。"""
+    pad = " " * indent
+    lines = []
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, (dict, list)) and v:
+                lines.append(f"{pad}{k}:")
+                # 序列与键同缩进（与播种模板/ pyyaml 输出一致），映射再缩 2 格
+                lines.append(_mini_dump(v, indent + (0 if isinstance(v, list) else 2)))
+            else:
+                lines.append(f"{pad}{k}: {_mini_scalar_out(v)}")
+    elif isinstance(data, list):
+        for v in data:
+            if isinstance(v, (dict, list)) and v:
+                sub = _mini_dump(v, indent + 2).splitlines()
+                lines.append(f"{pad}- {sub[0].lstrip()}")
+                lines.extend(sub[1:])
+            else:
+                lines.append(f"{pad}- {_mini_scalar_out(v)}")
+    return "\n".join(lines)
+
+
+def _yaml_load(text: str):
+    """优先 pyyaml；缺失时用内置子集解析器（并提示一次）。"""
+    try:
+        import yaml
+    except ImportError:
+        _warn(MINI_NOTICE)
+        return _mini_load(text)
+    return yaml.safe_load(text)
+
+
 def _read_yaml(path: Path):
     """读取 .md（取首个 ```yaml 块）或 .yaml（整体）。无可用内容返回 None。"""
     text = path.read_text(encoding="utf-8")
@@ -187,12 +441,7 @@ def _read_yaml(path: Path):
             _warn(f"[配置] {path} 未找到 ```yaml 代码块，按内置默认处理")
             return None
         text = m.group(1)
-    try:
-        import yaml
-    except ImportError:
-        _warn("[配置] 缺少 pyyaml，无法读取库内配置，按内置默认处理")
-        return None
-    data = yaml.safe_load(text)
+    data = _yaml_load(text)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -358,7 +607,8 @@ def _dump_yaml(data: dict) -> str:
     try:
         import yaml
     except ImportError:
-        raise RuntimeError("缺少 pyyaml，无法生成配置（pip install pyyaml）")
+        _warn(MINI_NOTICE)
+        return _mini_dump(data) + "\n"
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False,
                           default_flow_style=False, width=100)
 
