@@ -1336,6 +1336,66 @@ class TestIndexGeneration(unittest.TestCase):
             self.assertNotIn("## 附录", text, "%s 里出现了附录节" % name)
 
 
+class TestIndexStageAdapt(unittest.TestCase):
+    """学段适配（v1.53.0 起）：gen_index 只建本库 `stages`×`books` 圈定的册别。
+
+    改前是无条件 6+7=13 册：初中库会多出 7 个「有骨架、无数据」的高中空壳索引
+    （Dataview 指向不存在的 `高中-*` 目录），高中库反之。本技能发布到技能市场后
+    由不同学段用户安装，这是最先撞到的问题，故立此用例防回归。
+    """
+
+    def _run(self, yaml_body):
+        vault = TMP_ROOT / ("idx_stage_" + uuid.uuid4().hex[:10])
+        cfg = vault / "0-Template-模板" / "题库配置"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "profile.md").write_text(
+            "---\ntype: qb-config\nkind: profile\nschema_version: 1\n---\n\n"
+            "```yaml\n" + yaml_body + "\n```\n", encoding="utf-8")
+        os.makedirs(vault / "1-MoC-索引", exist_ok=True)
+        r = subprocess.run([PY, str(SCRIPTS / "gen_index.py")], capture_output=True,
+                           text=True, encoding="utf-8", cwd=str(SCRIPTS), env=sub_env(vault))
+        return vault, r
+
+    @staticmethod
+    def _books_of(vault):
+        return {p.stem.replace("-试题索引", "")
+                for p in (vault / "1-MoC-索引").glob("*-试题索引.md")}
+
+    def test_初中库只建六册初中索引(self):
+        js = ("stages:\n- 初中\nbooks:\n- 7上\n- 7下\n"
+              "- 8上\n- 8下\n- 9上\n- 9下\n")
+        vault, r = self._run(js)
+        try:
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            self.assertEqual(self._books_of(vault),
+                             {"7上", "7下", "8上", "8下", "9上", "9下"},
+                             "初中口径仍生成了高中册索引")
+            self.assertIn("本次生成 6 册", r.stdout, "缺 [口径] 汇总行：%s" % r.stdout[:200])
+        finally:
+            _safe_rmtree(vault)
+
+    def test_高中库只建七册高中索引(self):
+        hs = ("纲要上", "纲要下", "选必1", "选必2", "选必3", "选修1", "选修2")
+        js = "stages:\n- 高中\nbooks:\n" + "".join("- %s\n" % b for b in hs)
+        vault, r = self._run(js)
+        try:
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            self.assertEqual(self._books_of(vault), set(hs), "高中口径册别不符")
+        finally:
+            _safe_rmtree(vault)
+
+    def test_只改stages也能裁掉另一学段(self):
+        """真实场景常是只动 `stages`、`books` 留默认 13 册——双条件过滤须同样生效。"""
+        vault, r = self._run("stages:\n- 高中\n")
+        try:
+            self.assertEqual(r.returncode, 0, r.stderr[-300:])
+            got = self._books_of(vault)
+            self.assertEqual(len(got), 7, "只改 stages 未裁掉初中册：%s" % got)
+            self.assertFalse(got & {"7上", "7下", "8上", "8下", "9上", "9下"})
+        finally:
+            _safe_rmtree(vault)
+
+
 class TestReadmeTree(unittest.TestCase):
     """README 的「目录结构」树必须与真实文件树一致（防文档漂移）。
 

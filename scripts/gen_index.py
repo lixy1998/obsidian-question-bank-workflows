@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""从 BOOK_INDEX.md 生成 TNote 1-MoC-索引 试题索引（初中六册 + 高中七册，共 13 册）。
+"""从 BOOK_INDEX.md 生成 TNote 1-MoC-索引 试题索引（按学段适配：初中 6 册 / 高中 7 册，混装库 13 册）。
+
+建几册由库存口径决定（`qb_schema.STAGES` × `qb_schema.BOOKS` 取交集，见 `targets()`）：
+初中库只建 7上~9下，高中库只建纲要/选必/选修，混装库（内置默认）13 册全建。
 
 每个索引 = 1 个册别 md：
   - 单元-课分组标题 手工编写（从 BOOK_INDEX 词表读取，保持词表一致）
@@ -49,9 +52,24 @@ def out_dir() -> Path:
 
 
 def targets() -> list:
-    """[(册别, 节标识, 是否初中)]——初中用版本节，高中用节标题。"""
-    out = [(b, v, True) for b, v in TARGET.items()]
-    out += [(abbr, sec, False) for sec, abbr in HS_SECTION.items()]
+    """[(册别, 节标识, 是否初中)]——初中用版本节，高中用节标题。
+
+    **学段适配（v1.53.0 起）**：只建本库实际收录的册别——册别须在 `qb_schema.BOOKS` 内，
+    且其所属学段须在 `qb_schema.STAGES` 内（两者取交集，任一收窄即生效）：
+
+    - 初中库（`stages: [初中]`、`books` 仅 7上~9下）→ 只建 6 册
+    - 高中库（`stages: [高中]`、`books` 仅纲要/选必/选修）→ 只建 7 册
+    - 混装库（内置默认）→ 仍 13 册，行为与改前一致
+
+    改前是无条件拼 6+7，初中库会多出 7 个「有骨架、无数据」的高中空壳索引（反之亦然）。
+    ⚠ 判学段只能用 `TARGET`（初中册别全集）作判据，不要换成过滤后的 targets()——
+    收窄后它已不含某些初中册别，会把初中题误判成高中数据源。
+    """
+    books, stages = set(qb_schema.BOOKS), set(qb_schema.STAGES)
+    out = [(b, v, True) for b, v in TARGET.items()
+           if b in books and "初中" in stages]
+    out += [(abbr, sec, False) for sec, abbr in HS_SECTION.items()
+            if abbr in books and "高中" in stages]
     return out
 
 
@@ -202,7 +220,7 @@ def build_index(册, 节, is_ms=True):
 def main():
     bootstrap()
     ap = argparse.ArgumentParser(
-        description="从 BOOK_INDEX.md 重建 1-MoC-索引 试题索引（初中 6 册 + 高中 7 册，幂等：内容不变则不产生差异）")
+        description="从 BOOK_INDEX.md 重建 1-MoC-索引 试题索引（按库内 stages/books 适配学段，默认 13 册；幂等：内容不变则不产生差异）")
     ap.add_argument("--dry-run", action="store_true", help="只预览，不写盘")
     ap.add_argument("--force", action="store_true",
                     help="检测到词表外的标题（疑手工新增）时仍强制覆盖；默认中止该册并提示")
@@ -211,7 +229,10 @@ def main():
     books = load_books()
     OUT = out_dir()
     OUT.mkdir(parents=True, exist_ok=True)
-    for 册, 节, is_ms in targets():
+    tgs = targets()
+    # 册数不是写死的 13：先报口径，用户才看得懂「为什么只生成了 6 册」（见 targets() 学段适配）
+    print(f"[口径] 学段={'/'.join(qb_schema.STAGES)} ｜ 册别共 {len(qb_schema.BOOKS)} 册 ｜ 本次生成 {len(tgs)} 册")
+    for 册, 节, is_ms in tgs:
         lines = section_lines(books, 册, 节, is_ms)
         if not lines:
             print(f"[跳过] {册} 无 {节} 词表节")
