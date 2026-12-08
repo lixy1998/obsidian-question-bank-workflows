@@ -41,7 +41,7 @@ CLI_SCRIPTS = [
     "read_docx.py", "read_pptx.py", "record_usage.py", "scan_lesson.py", "scan_missed.py", "scan_questions.py",
     "scan_volume.py", "setup.py", "verify_against_source.py", "verify_paper_layout.py",
 ]
-LIB_MODULES = ["qb_schema.py", "qb_bootstrap.py"]
+LIB_MODULES = ["qb_schema.py", "qb_bootstrap.py", "qb_config.py"]
 
 # export_student_paper.py 拆出的内部模块包（新增/删除模块必须同步这里）
 PAPERKIT_MODULES = [
@@ -1410,9 +1410,10 @@ class TestReadmeTree(unittest.TestCase):
 
     README = SKILL / "README.md"
 
-    # 本机文件：README 树里列出（帮用户知道它在哪），但**已 gitignore**，
-    # 因此新克隆的仓库里合法地不存在——校验「树→磁盘」时豁免。
-    LOCAL_ONLY = {"skill_config.json"}
+    # 本机配置文件已于 2026-12-08 外置到系统用户配置目录（`scripts/qb_config.py`），
+    # 技能目录内不再有任何「树里登记、新克隆时不存在」的本机文件，故无豁免项。
+    # 保留该集合以备将来出现同类条目。
+    LOCAL_ONLY = set()
 
     def _tree_entries(self):
         text = self.README.read_text(encoding="utf-8")

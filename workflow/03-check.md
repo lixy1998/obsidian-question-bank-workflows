@@ -2,7 +2,7 @@
 
 > **触发词**：题库质量检查、校验、scan。
 >
-> **前置检查**：运行前须已初始化（`skill_config.json` 有有效 vault 或已设 `TNOTE_VAULT`）；判据与配置步骤见 `workflow/00-init.md`「前置检测」，脚本报「未配置题库库」即退该文处理。
+> **前置检查**：运行前须已初始化（本机配置有有效 vault 或已设 `TNOTE_VAULT`）；判据与配置步骤见 `workflow/00-init.md`「前置检测」，脚本报「未配置题库库」即退该文处理。
 
 ## 校验
 
@@ -27,7 +27,7 @@ python fix_image_formats.py --fix            # 出修复计划（dry-run）
 python fix_image_formats.py --fix --apply    # 执行：转换 → 同步改引用 → 复检 → 原图入回收站
 ```
 
-- 其他参数：`--keep-original` 转换后保留原图（默认入回收站）；`--backup <目录>` 自定义备份目录（默认 `<库同级>/_imgfix_backup_<时间戳>`）；`--vault <路径>` 临时指定其他题库库巡检（默认读 skill_config.json）
+- 其他参数：`--keep-original` 转换后保留原图（默认入回收站）；`--backup <目录>` 自定义备份目录（默认 `<库同级>/_imgfix_backup_<时间戳>`）；`--vault <路径>` 临时指定其他题库库巡检（默认读本机配置）
 - **可显示格式只有 7 种**：`jpg / jpeg / png / gif / webp / bmp / svg`——**Obsidian 不渲染 TIFF/EMF/WMF**（Chromium 不支持 TIFF，库里存了就是一排破图）；**批量录入后建议顺手跑一次巡检**
 - 新图入库前已由 `read_docx.py` / `pull_pdf_images.py` 的**格式守卫**挡住（非白名单自动转 PNG），本命令管的是**存量**
 - **选格式判据（全库唯一口径，其他文档只引此处）**：连续调扫描件/照片存 **JPG**（同图存 PNG 反而大数倍）；**真透明**（alpha 存在非 255 像素）或**颜色数 ≤16 的二值/图表**才留 PNG。⚠ TIFF 是 4 通道 ≠ 有透明

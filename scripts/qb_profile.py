@@ -45,8 +45,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+import qb_config
+
 SKILL_ROOT = Path(__file__).parent.parent
-CONFIG_FILE = Path(__file__).parent / "skill_config.json"
+# 本机配置在技能目录之外（2026-12-08 起外置），定位统一走 qb_config
+CONFIG_FILE = qb_config.config_path()
 
 # 配置目录候选（按序探测，文件级独立命中）
 PROFILE_DIRS = ["0-Template-模板/题库配置", "3-Research-研究/_分析基线", "0-Template-模板"]
@@ -155,10 +158,7 @@ DEFAULT_REGIONS = {
 # ==== vault / 读取 ====
 
 def _config_vault():
-    try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8")).get("vault")
-    except (OSError, json.JSONDecodeError):
-        return None
+    return qb_config.load_config().get("vault")
 
 
 def get_vault_path():

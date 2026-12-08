@@ -60,7 +60,7 @@ SKIP_SUFFIX = (".bak-tblfix", ".bak-unquote", ".bak-20261002", ".bak-quotetable"
 
 
 def load_vault(explicit=None):
-    """vault 定位——与其它脚本同源（TNOTE_VAULT > skill_config.json）。
+    """vault 定位——与其它脚本同源（TNOTE_VAULT > 本机配置）。
 
     修（2026-11-23）：旧实现硬编码库根绝对路径，绕过 TNOTE_VAULT，
     测试指向临时库却实际扫写真库。

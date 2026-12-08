@@ -6,7 +6,7 @@
 2. **输出编码**：管道输出（AI/重定向读取）强制 UTF-8，避免 Windows 控制台 GBK
    把中文参数名（`--单元`/`--卷`/`--口径`）显示成 `--��Ԫ` 导致误读；
    真实控制台（isatty）不动，保证用户在 cmd/PowerShell 里看到的中文正常。
-3. **vault 定位**：统一入口 `resolve_vault()`（--vault > TNOTE_VAULT > skill_config.json），
+3. **vault 定位**：统一入口 `resolve_vault()`（--vault > TNOTE_VAULT > 本机配置），
    取代此前散在 fix_image_formats / verify_against_source 里的两套重复实现。
 
 用法（各脚本在进入 main 后调用）：
@@ -120,7 +120,7 @@ def try_import(key):
 
 
 def resolve_vault(cli_vault=None):
-    """vault 定位统一入口：--vault > 环境变量 TNOTE_VAULT > scripts/skill_config.json。
+    """vault 定位统一入口：--vault > 环境变量 TNOTE_VAULT > 本机配置。
 
     返回值保证为绝对路径字符串；未配置时打印中文引导并 raise SystemExit(2)。
     """

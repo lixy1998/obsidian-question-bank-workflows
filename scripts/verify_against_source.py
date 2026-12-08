@@ -11,7 +11,7 @@
   python verify_against_source.py --源 "<含多卷的.md>" --列出卷   # 先勘察源文件里有哪些卷
 
   --卷   卷名（须与题库目录名一致）；**源文件含多卷时必填卷次数字以定位**，如「…综合检测卷3」→ 取源标题「综合测试(三)」
-  --vault 题库根（优先级：--vault > 环境变量 TNOTE_VAULT > scripts/skill_config.json）
+  --vault 题库根（优先级：--vault > 环境变量 TNOTE_VAULT > 本机配置）
   --全部 打印所有差异（默认每题最多 --差异数 条）
 
 多卷源文件（v1.7.1 起）：单文件含多卷时各卷题号都从 1 重新开始，本脚本**自动按一级标题
@@ -46,7 +46,7 @@ SKILL_DIR = os.path.dirname(HERE)
 
 
 def load_vault(cli_vault=None):
-    """vault 定位：--vault > TNOTE_VAULT > skill_config.json（统一走 qb_bootstrap）。
+    """vault 定位：--vault > TNOTE_VAULT > 本机配置（统一走 qb_bootstrap）。
 
     2026-09-30 前本文件有一套私有实现（优先级次序与文档相反），已收敛到
     `qb_bootstrap.resolve_vault`，与其余脚本同一套优先级与退出码（未配置 = 2）。

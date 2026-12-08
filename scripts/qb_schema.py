@@ -13,10 +13,13 @@ import os
 import re
 from pathlib import Path
 
+import qb_config
 import qb_profile
 
-# 本技能内配置文件：首次使用引导写入（setup.py --vault 或 AI 询问后写入）；已加入 .gitignore，不随仓库发布
-CONFIG_FILE = Path(__file__).parent / "skill_config.json"
+# 本机配置文件：**在技能目录之外**（系统用户配置目录），由 setup.py --vault 写入。
+# 2026-12-08 起外置——此前写在技能内会让宿主判定「技能被修改」并阻止自动更新，
+# 更新时还会覆盖掉配置。定位与读写统一走 `qb_config`，此处保留 CONFIG_FILE 仅为兼容旧引用。
+CONFIG_FILE = qb_config.config_path()
 
 # 生效的结构口径（2026-12-05 起）：库内配置覆盖 skill 内置默认，见 `qb_profile.py`。
 # 导入期一次性求值，常量名保持不变——`from qb_schema import TYPES` 等约 25 处引用无需改动。
@@ -28,17 +31,15 @@ except Exception:  # pragma: no cover - 防御性兜底
 
 
 def load_config() -> dict:
-    """读取本技能配置文件（不存在返回空 dict）。"""
-    try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    """读取本机配置（外置用户配置目录；外置缺失时回退技能内旧位置，兼容期）。"""
+    return qb_config.load_config()
 
 
 def get_vault() -> str:
     """题库库根目录（题库目录直接位于 vault 根下）。
 
-    优先级：环境变量 TNOTE_VAULT > 本技能 scripts/skill_config.json 的 vault 字段 > 引导报错。
+    优先级：环境变量 TNOTE_VAULT > 本机配置文件的 vault 字段 > 引导报错。
+    - 配置文件位置：系统用户配置目录（`qb_config.config_path()`），**不在技能目录内**
     - 首次使用：用 `python scripts/setup.py --vault <路径> [--init]` 写入配置（或直接告知 AI 询问配置）
     - 环境变量可省略：配置文件方案对不熟悉环境变量的用户更友好
     """
@@ -47,7 +48,8 @@ def get_vault() -> str:
         raise RuntimeError(
             "未配置题库库（vault）路径。两种方式任选：\n"
             "  ① python scripts/setup.py --vault <路径> --init   （命令行引导，--init 可自动建库）\n"
-            "  ② 告知 AI 你的题库库位置（或让 AI 新建），由 AI 写入 scripts/skill_config.json\n"
+            "  ② 告知 AI 你的题库库位置（或让 AI 新建），由 AI 写入本机配置\n"
+            f"配置写入位置：{qb_config.config_path()}\n"
             "设置后重跑即可。"
         )
     return v.rstrip("/\\")

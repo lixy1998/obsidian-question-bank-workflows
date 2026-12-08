@@ -7,10 +7,10 @@
   YAML frontmatter 内的 `单元:` 字段，词表仅改行首 `- 第X单元` 行；正文一律不动
   （正文里的「第一单元」多为普通序数表达，如「世界近代史的第一单元」，全文替换会改写文义）
 - 课：官方课名已是「第1课」，不处理
-覆盖：题库 YAML（vault 由 TNOTE_VAULT 环境变量或 skill_config.json 指定）/ BOOK_INDEX.md（本技能词表）
+覆盖：题库 YAML（vault 由 TNOTE_VAULT 环境变量或 本机配置 指定）/ BOOK_INDEX.md（本技能词表）
 
 ⚠ 安全约定（2026-09-20 定，实测事故后补）：
-- vault 一律走 `qb_schema.get_vault()`（环境变量 > skill_config.json > 报错），**禁止 cwd 兜底**。
+- vault 一律走 `qb_schema.get_vault()`（环境变量 > 本机配置 > 报错），**禁止 cwd 兜底**。
   旧版写 `Path(os.environ.get("TNOTE_VAULT") or "").resolve()`——未设环境变量时解析成当前工作目录，
   若 cwd 恰为技能目录，会把技能自身的 SKILL.md / workflow / references 当题库改写（实测踩过）。
 - **默认只预览（dry-run），`--apply` 才落盘**；写入前逐文件列出改动处数。
@@ -103,8 +103,8 @@ def scan_md(path: Path, fix_book: bool = True, unit_scope: str = "frontmatter"):
 def main():
     bootstrap()
     ap = argparse.ArgumentParser(
-        description="统一中文数字 → 阿拉伯数字（册别 / 第X单元）；vault 取 TNOTE_VAULT 或 skill_config.json")
-    ap.add_argument("--vault", default=None, help="覆盖题库库根目录（默认取环境变量或 skill_config.json）")
+        description="统一中文数字 → 阿拉伯数字（册别 / 第X单元）；vault 取 TNOTE_VAULT 或 本机配置")
+    ap.add_argument("--vault", default=None, help="覆盖题库库根目录（默认取环境变量或 本机配置）")
     ap.add_argument("--apply", action="store_true", help="实际写入文件（默认只预览，不写盘）")
     args = ap.parse_args()
 

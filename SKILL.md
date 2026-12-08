@@ -6,7 +6,7 @@ summary: 历史题库全流程：单题 md 存题、查重合并、词表校验�
 description: Obsidian 历史题库建设——「每道题一个文件」：正文只放题干/选项/材料，答案与解析藏 YAML frontmatter；并含 `3-Research-研究/` 笔记的属性规范与模板（A 档单题/单卷研究、B 档课·单元·专题·册别报告）。
 triggers: >-
   历史题库、题库搭建、题库维护、录入题库、录入题目/试题、出题、组卷、组卷排版、出一套卷子、BOOK_INDEX、课名词表、题库质量检查、查重、题目重复、一题多卷、去重、试卷排版、成卷版式、图文混排、分析某课考查方向、某课考什么、归纳X课考点、分析某单元考查方向、某单元考什么、单元命题规律、专题分析、跨单元专题、按考察角度出练习、考察角度、某册期末考什么、考试范围分析、哪些课是重点、复习优先级、图片不显示、图片打不开、tiff 转 jpg、图片格式巡检、出卷丢图、wikilink 粘贴图、图片引用规范、试题研究笔记、笔记属性、试题报告模板、链接断了、断链、引用失效、给报告加链接、引用题目、id 写法不统一、id 规范化、属性面板改完变标量、考区多值、全国卷考区、考区怎么标、本校考试卷登记、这题考过几次、这题被哪次考试用过、出卷去重、撤销组卷登记、PPT试题录入、pptx 录题、课件录题、练习册录题、讲评课件录题、把课件里的题录入题库。
-version: 1.53.3
+version: 1.54.0
 license: CC BY-NC-SA 4.0
 ---
 
@@ -52,7 +52,7 @@ license: CC BY-NC-SA 4.0
 | 分析对照基线（本考区各册实测结论、分值口径）、**专题受控定义** | `{vault}/3-Research-研究/_分析基线/`（**随库走**，不入 skill） |
 | **换考区 / 换学段 / 改枚举·目录·正则·权威序 / 改了配置却不生效** | `scripts/qb_profile.py --show`（来源）→ `--validate`（校验）→ `--sync`（播种）；配置在 `{vault}/0-Template-模板/题库配置/` |
 
-- **未检测到初始化**（`<skill>/scripts/skill_config.json` 无有效 vault 且无 `TNOTE_VAULT`）→ 先读 `workflow/00-init.md`，再回到对应流程文件
+- **未检测到初始化**（本机配置无有效 vault 且无 `TNOTE_VAULT`）→ 先读 `workflow/00-init.md`，再回到对应流程文件
 - 各流程文件自带**该环节专属铁律与陷阱**，跟随所在文件执行
 - 字段/词表细节：`references/fields.md`（字段详解+JSON 模板）、`references/book_index.md`（词表结构）、`references/素养能力标签体系.md`（受控词表）
 
@@ -72,7 +72,7 @@ license: CC BY-NC-SA 4.0
 |---|---|---|
 | `qb_schema.py` | 公共模块：受控词表（BOOK_INDEX 课名+单元层级+学史方法+高中选修专题）、路径规则、字段校验、`split_frontmatter`、权威序、`is_question_file`、惰性 `VAULT` | 写任何脚本/改字段规则前先看它；报「课名不在词表」「册别非法」时改的是它的词表解析 |
 | `qb_profile.py` | **库内口径配置层**：内置默认 + 库内 `0-Template-模板/题库配置/{profile,regions}.md` 覆盖；`.md` 取首个 `yaml` 块（兼容 `.yaml`）；映射深合并、列表整体替换；`--show`（生效来源）/`--validate`（严格校验，退出码 4）/`--check`（比对 seed 三态）/`--sync`（播种，不覆盖）/`--dump-defaults`。⚠ **未装 pyyaml 时**读配置走内置子集解析器（覆盖播种模板形态，解析不全即抛错回落内置、绝不给半份配置——否则 `--show` 会「显示来源是库内、值取内置」骗人），题库读写仍须 pyyaml | **换考区、换学段、改枚举/目录/正则/权威序时**；报「配置...」时先跑 `--show` 看来源 |
-| `qb_bootstrap.py` | 启动引导：依赖预检（缺包→中文提示，退出码 3）、管道输出强制 UTF-8、`resolve_vault()` / `require_vault()` 唯一 vault 定位入口（--vault > `TNOTE_VAULT` > skill_config.json） | 脚本报「缺少 Python 依赖」或「未配置题库库」时，看它的提示；**新增脚本按骨架写**：入口首行 `bootstrap()` → 自行校验参数 → `require_vault(args.vault)` 取库路径。⚠ 两条硬规矩：① **取库路径必须用 `require_vault()`**，别写 `bootstrap(vault=…)`（默认 `want_vault=False` 返回 `None` → `Path(None)` 报错）；② **`require_vault` 必须排在参数校验之后**，否则未配置 vault 的环境下「字段不在白名单」这类参数报错会先被 `exit=2` 盖掉 |
+| `qb_bootstrap.py` | 启动引导：依赖预检（缺包→中文提示，退出码 3）、管道输出强制 UTF-8、`resolve_vault()` / `require_vault()` 唯一 vault 定位入口（--vault > `TNOTE_VAULT` > 本机配置 `qb_config.config_path()`） | 脚本报「缺少 Python 依赖」或「未配置题库库」时，看它的提示；**新增脚本按骨架写**：入口首行 `bootstrap()` → 自行校验参数 → `require_vault(args.vault)` 取库路径。⚠ 两条硬规矩：① **取库路径必须用 `require_vault()`**，别写 `bootstrap(vault=…)`（默认 `want_vault=False` 返回 `None` → `Path(None)` 报错）；② **`require_vault` 必须排在参数校验之后**，否则未配置 vault 的环境下「字段不在白名单」这类参数报错会先被 `exit=2` 盖掉 |
 | `setup.py` | 首次配置引导：写入 vault + 建库（六类别目录 + 复制模板） | 首次使用、或换机器后脚本报「未配置题库库」（见 `workflow/00-init.md`） |
 | `gen_problem.py` | JSON → 单题 md（支持 `--csv` / `--dry-run` / `--force`）。**`--force` 遇「一题多卷」合并态默认保留 `id`/`来源`/`解析`**（只刷新其余字段与正文），要连合并态一起丢弃须显式 `--allow-merged` | 已备好录入 JSON，要生成单题 md 时（录入流程第 2 步）。⚠ **改过题后重跑 `--force` 是安全的**：不会把已归档的别名 id 抹掉 |
 | `scan_questions.py` | 全库校验（必填/枚举/课名/正文/**正文控制字符**/多值 id/定位字段对齐/**frontmatter YAML 失效单列**/**空壳文件（<100 字节）**）；`--dump` 输出全量元数据供检索；`--json` 供流水线（退出码与文本模式一致阻断）。**合并备注也在录入关口提示**（id 多值且备注笼统/写无 → `ℹ 合并备注提示`，提示级不阻断、不给退出码） | 每次录入/合并/改字段后；报「⚠ 问题」即须修，「ℹ 提示」须逐条补齐 |
@@ -103,7 +103,7 @@ license: CC BY-NC-SA 4.0
 
 ## 资产位置
 
-> **题库库根目录（vault）配置**：首次使用引导写入 `<skill>/scripts/skill_config.json`（优先级：环境变量 `TNOTE_VAULT` > 配置文件 > 引导报错）。以下路径均以 `{vault}` 表示。
+> **题库库根目录（vault）配置**：首次使用引导写入**本机用户配置目录**（Windows `%APPDATA%\obsidian-question-bank-workflows\skill_config.json`；定位与读写见 `scripts/qb_config.py`）。**配置绝不写进技能目录**——写进去会让宿主判定「技能被修改」而阻止自动更新，更新时还会被覆盖。优先级：环境变量 `TNOTE_VAULT` > 本机配置 > 引导报错。以下路径均以 `{vault}` 表示。
 
 | 资产 | 路径 |
 |---|---|
@@ -115,7 +115,7 @@ license: CC BY-NC-SA 4.0
 | **分析基线（随库走）** | `{vault}/3-Research-研究/_分析基线/`（`分析基线-洛阳.md`、`专题定义-河南中考14专题.md`）——换考区即换文件，skill 不动；**初始化会播种 `分析基线-模板.md`／`专题定义-模板.md` 骨架**，按考区／考试改名后填写（只补缺失，不覆盖已有） |
 | 模板（本 skill 内） | `<skill>/templates/`：`历史试题模板.md`（单题）／`试题研究笔记.md`（A 档·单题/单卷研究）／`试题报告笔记.md`（B 档·课单元专题册别报告）／**`组卷清单.yaml`（组卷清单模板：题目引用 + 分值/来源/角度/选项序/括号/小问分值）**／`_分析基线/`（基线骨架两份，见下）；初始化时三份 md 模板复制到 `{vault}/0-Template-模板/`，`_分析基线/` 两份播种到 `{vault}/3-Research-研究/_分析基线/` |
 | 测试（本 skill 内） | `<skill>/tests/test_qb.py`——离线回归（临时题库自建，不碰真库）：`python tests/test_qb.py`；覆盖词表/字段纯函数、题目文件判定、录入→校验→出卷→反查全链路、脚本可用性 |
-| 本机配置（本 skill 内） | `<skill>/scripts/skill_config.json`（`{"vault": "..."}`；**已入 .gitignore，不随仓库发布**） |
+| 本机配置（**不在 skill 内**） | 系统用户配置目录：Windows `%APPDATA%\obsidian-question-bank-workflows\skill_config.json`、macOS `~/Library/Application Support/…`、Linux `${XDG_CONFIG_HOME:-~/.config}/…`（`{"vault": "..."}`；由 `scripts/qb_config.py` 推导，**技能目录保持只读**，不随仓库分发） |
 | Python | **依赖声明在 `<skill>/requirements.txt`**（核心只需 pyyaml；docx 直读/PDF 补图/图片修复分别需 python-docx / pymupdf / numpy+cv2+Pillow；**PPT 无内置脚本、不需 python-pptx**）：`pip install -r requirements.txt`。**不要假定系统 `python` 已装齐**——缺 pyyaml 会让核心脚本直接失败；受管环境一般带自带解释器（已含全部依赖），可用它跑全部脚本。脚本入口统一走 `scripts/qb_bootstrap.py`（依赖预检 / 管道 UTF-8 输出 / vault 定位），清单见上「脚本清单」 |
 
 **类别枚举**（学段-序号类别，原创/改编不占目录）：初中：`1中考真题 / 2中考模拟题 / 3阶段测试`；高中：`1高考真题 / 2高考模拟题 / 3阶段测试`；**案例学习：`案例学习`**（论文/著作收录的典型试题；**属题根**，与六卷类别同族，不占功能目录序号）。**教辅卷归 `2*模拟题`**（命名格式与教辅简称表见 `references/fields.md`「卷名命名约定」教辅卷节）。

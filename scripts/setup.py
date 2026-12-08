@@ -1,45 +1,53 @@
 # -*- coding: utf-8 -*-
-"""setup.py — Obsidian历史题库搭建与组卷 首次配置引导（写入 skill 内 skill_config.json）。
+"""setup.py — Obsidian历史题库搭建与组卷 首次配置引导（写入**本机用户配置目录**）。
 
 用法：
   python setup.py --vault <路径> [--init]   # 写入配置；--init 顺便建库（六类别目录+模板）
   python setup.py --init                    # 用当前已有配置建库（未配置则报错）
-  python setup.py --show                    # 显示当前配置
+  python setup.py --show                    # 显示当前配置与配置来源
+  python setup.py --migrate                 # 把技能内旧位置配置搬到外置位置（升级后跑一次）
   python setup.py                           # 交互式：询问 vault 路径（可新建）
 
 说明：
-- 配置文件 scripts/skill_config.json 已加入 .gitignore，不随仓库发布，个人路径不会泄漏
-- 优先级：环境变量 TNOTE_VAULT > 本配置文件（qb_schema.get_vault()）
+- 配置**不写在技能目录内**（2026-12-08 起）：写在技能里会让宿主判定「技能被修改」而阻止
+  自动更新，更新时还会覆盖掉配置。现落在系统用户配置目录，见 `qb_config.config_path()`
+- 优先级：环境变量 TNOTE_VAULT > 本机配置文件（qb_schema.get_vault()）
 """
 import argparse
-import json
 import shutil
 import sys
 from pathlib import Path
 
 from qb_bootstrap import bootstrap
+import qb_config
 import qb_profile
 from qb_schema import (CATEGORIES, EVIDENCE_DIR, INBOX_DIR, INDEX_DIR,
                        REPORT_DIR, STAGES, TEMPLATE_DIR)
 
 SCRIPTS = Path(__file__).parent
 SKILL_ROOT = SCRIPTS.parent
-CONFIG_FILE = SCRIPTS / "skill_config.json"
 TEMPLATES_DIR = SKILL_ROOT / "templates"
 
 
 def load_config() -> dict:
-    try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    return qb_config.load_config()
 
 
 def write_config(vault: str) -> None:
-    CONFIG_FILE.write_text(
-        json.dumps({"vault": str(vault).rstrip("/\\")}, ensure_ascii=False, indent=2),
-        encoding="utf-8")
-    print(f"[配置] 已写入 {CONFIG_FILE}")
+    print(f"[配置] 已写入 {qb_config.save_config(vault)}")
+
+
+def show_config() -> None:
+    cfg = load_config()
+    print(f"配置来源：{qb_config.source()}")
+    print(f"配置路径：{qb_config.config_path()}")
+    if cfg.get("vault"):
+        print(f"当前 vault：{cfg['vault']}")
+    else:
+        print("尚未配置（可用 --vault <路径> 配置）")
+    if qb_config.legacy_in_use():
+        print("⚠ 仍在读技能目录内的旧配置——跑一次 `python setup.py --migrate` 迁到外置位置，"
+              "否则技能自动更新时该配置会被覆盖。")
 
 
 def init_vault(vault: str) -> None:
@@ -98,15 +106,23 @@ def main():
     ap = argparse.ArgumentParser(description="Obsidian历史题库搭建与组卷 首次配置")
     ap.add_argument("--vault", help="题库库根目录路径（写入配置）")
     ap.add_argument("--init", action="store_true", help="建库（六类别目录+模板）")
-    ap.add_argument("--show", action="store_true", help="显示当前配置")
+    ap.add_argument("--show", action="store_true", help="显示当前配置与配置来源")
+    ap.add_argument("--migrate", action="store_true",
+                    help="把技能内旧位置配置搬到外置位置（升级后跑一次）")
     args = ap.parse_args()
 
     if args.show:
-        cfg = load_config()
-        if cfg.get("vault"):
-            print(f"当前 vault：{cfg['vault']}")
-        else:
-            print("尚未配置（可用 --vault <路径> 配置）")
+        show_config()
+        return
+
+    if args.migrate:
+        status, msg = qb_config.migrate_legacy()
+        print(f"[迁移] {msg}")
+        if status == "conflict":
+            print("      如需以旧位置内容覆盖外置配置，请先删除外置文件再重跑，"
+                  "或直接用 --vault <路径> 指定。")
+        elif status == "migrated":
+            print(f"      校验：python setup.py --show")
         return
 
     if args.vault:

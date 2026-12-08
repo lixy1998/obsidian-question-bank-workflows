@@ -1,10 +1,10 @@
 # 初始化（首次使用，引导式）
 
-> **本文件为独立流程文件**：仅在**首次使用**或 **vault 未配置**时读取（脚本报「未配置题库库」/ `scripts/skill_config.json` 无有效 vault）。配置完成后不再读。
+> **本文件为独立流程文件**：仅在**首次使用**或 **vault 未配置**时读取（脚本报「未配置题库库」/ 本机配置无有效 vault）。配置完成后不再读。
 >
-> **前置检测**：`TNOTE_VAULT` 环境变量（优先级最高）> `<skill>/scripts/skill_config.json` 的 `vault` 字段 > 引导报错。
+> **前置检测**：`TNOTE_VAULT` 环境变量（优先级最高）> 本机配置文件（系统用户配置目录，见 `scripts/qb_config.py`）的 `vault` 字段 > 引导报错。
 
-**核心流程：首次使用（或 vault 未配置）时，主动询问用户，不预设**——① 问题库库（vault）在哪（有现成的给路径，没有的给想新建的路径）；② 将路径写入 `<skill>/scripts/skill_config.json`（`python setup.py --vault <路径> --init`，`--init` 自动建库）；③ 之后所有脚本自动读取。
+**核心流程：首次使用（或 vault 未配置）时，主动询问用户，不预设**——① 问题库库（vault）在哪（有现成的给路径，没有的给想新建的路径）；② 将路径写入**本机用户配置目录**（`python setup.py --vault <路径> --init`，`--init` 自动建库）——**绝不写进技能目录**；③ 之后所有脚本自动读取。
 
 1. **AI 引导**（推荐）：用户说「录入到题库」等时，若脚本报「未配置题库库」→ 主动询问 vault 位置 → 用户提供后执行 `python scripts/setup.py --vault "<路径>" --init`（或仅 `--vault`，不建库）→ 提示完成
 2. **命令行引导**：`python scripts/setup.py`（交互式，可新建）或 `python scripts/setup.py --vault <路径> --init`（一键写入+建库）
@@ -29,11 +29,11 @@
 
 1. **首次使用不预设**：vault 未配置时主动询问用户（有现成的给路径、没有的给想新建的路径），禁止猜测默认路径静默写入
 2. **目录即数据库**：目录按「学段-类别-卷」组织（保留原卷可追溯），跨册/单元/课筛选靠 YAML + Obsidian Bases/Dataview；原创/改编题不建目录，靠来源标签
-3. **两类配置别混**：① **本机路径**写 `<skill>/scripts/skill_config.json`（已入 .gitignore，不随仓库发布；环境变量 `TNOTE_VAULT` 优先级最高）；② **本库口径**（学段/册别/题型/枚举/目录/正则/考区地名）写库内 `0-Template-模板/题库配置/`——它**应当**随库同步，且库内为权威
+3. **两类配置别混**：① **本机路径**写**系统用户配置目录**（Windows `%APPDATA%\obsidian-question-bank-workflows\skill_config.json`；**不写进技能目录**——写进去会让宿主判定「技能被修改」而阻止自动更新，更新时还会被覆盖；环境变量 `TNOTE_VAULT` 优先级最高）；② **本库口径**（学段/册别/题型/枚举/目录/正则/考区地名）写库内 `0-Template-模板/题库配置/`——它**应当**随库同步，且库内为权威
 
 ## 完成标志
 
-- `skill_config.json` 含有效 vault（或 `TNOTE_VAULT` 已设）
+- 本机配置含有效 vault（`python scripts/setup.py --show` 显示「配置来源：外置」；或 `TNOTE_VAULT` 已设）
 - `--init` 已建六类别目录（初中：`1中考真题 / 2中考模拟题 / 3阶段测试`；高中：`1高考真题 / 2高考模拟题 / 3阶段测试`）
 - 模板已复制到 `{vault}/0-Template-模板/`：`历史试题模板.md`（单题）、`试题研究笔记.md`（A 档研究）、`试题报告笔记.md`（B 档报告）
 - 题库配置已播种且校验通过：`{vault}/0-Template-模板/题库配置/{profile,regions}.md`（`python scripts/qb_profile.py --validate`）

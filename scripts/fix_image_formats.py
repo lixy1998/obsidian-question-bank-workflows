@@ -63,7 +63,7 @@ np = lazy_import("numpy")
 # ------------------------------------------------------------
 # 配置
 # ------------------------------------------------------------
-# vault 定位统一走 qb_bootstrap.resolve_vault（--vault > TNOTE_VAULT > skill_config.json）
+# vault 定位统一走 qb_bootstrap.resolve_vault（--vault > TNOTE_VAULT > 本机配置）
 
 # Obsidian 能直接显示的格式（Chromium 渲染）；不在列的一律视为待修
 DISPLAYABLE = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"}
@@ -107,7 +107,7 @@ def wk_target(inner):
 
 
 def get_vault(cli_vault=None) -> Path:
-    """vault 优先级：--vault > 环境变量 TNOTE_VAULT > scripts/skill_config.json。
+    """vault 优先级：--vault > 环境变量 TNOTE_VAULT > 本机配置。
 
     2026-09-30 起统一走 qb_bootstrap.resolve_vault（与其余脚本同一套优先级与退出码），
     本函数仅保留为返回 Path 的薄封装。
@@ -634,7 +634,7 @@ def recycle_verify(paths, rec_root=None):
 def main():
     bootstrap(("yaml", "cv2", "numpy", "PIL"))
     ap = argparse.ArgumentParser(description="题库图片巡检与修复（不可显示格式 + 非标准引用形态）")
-    ap.add_argument("--vault", default=None, help="题库库根目录（默认读 skill_config.json）")
+    ap.add_argument("--vault", default=None, help="题库库根目录（默认读 本机配置）")
     ap.add_argument("--fix", action="store_true", help="进入修复模式（默认只巡检）")
     ap.add_argument("--apply", action="store_true", help="真正执行；不加则只打印修复计划（dry-run）")
     ap.add_argument("--keep-original", action="store_true", help="保留原图（不移入回收站）")

@@ -65,7 +65,7 @@ Obsidian历史题库搭建与组卷/
 │   ├── scan_missed.py            # 流程四：关键词反查（正文含词但未标该课）
 │   ├── scan_volume.py            # 流程五：册别/卷别聚合（范围判定 + 课次热度三梯队）
 │   ├── BOOK_INDEX.md             # 课名受控词表（初中六册 + 高中纲要/选必 + 选修1-2 共 14 专题）
-│   ├── skill_config.json         # 本机 vault 路径（引导写入；已 gitignore，不随分发）
+│   ├── qb_config.py              # 本机配置定位与读写（配置在系统用户配置目录，**不在技能内**）
 │   └── paperkit/                 # 组卷导出的内部模块（仅供 export_student_paper.py 使用）
 │       ├── paths.py              # 题库索引、卷名/题号规范化
 │       ├── manifest.py           # 清单加载 / 条目归一 / 题号定位
