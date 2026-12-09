@@ -703,14 +703,68 @@ class TestDedupe合并备注(TempVaultMixin, unittest.TestCase):
         self.assertNotIn("选项有增删/替换", fm, "仍残留笼统表述")
 
     def test_选项换序给字母映射(self):
+        """选项换序后正确项字母随之变：判「等价换位」，不算答案冲突。
+
+        2026-12-09：别名卷的答案必须跟着自己卷面的正确项走（原答案 C=丙项，新序里丙项
+        在 A 位 ⇒ 答案 A）。旧测试数据给的是答案 B（甲项），本身与卷面不自洽——这正是
+        新规则要拦下的「答案与选项序不符」，故按真实情形修正为 A。
+        """
         theme, alias = self._pair(
-            a_opts=["丙项表述", "甲项表述", "乙项表述", "丁项表述"], a_ans="B")
+            a_opts=["丙项表述", "甲项表述", "乙项表述", "丁项表述"], a_ans="A")
         self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
                      "--apply", expect=0)
         fm = theme.read_text(encoding="utf-8").split("---")[1]
         self.assertRegex(fm, r"选项仅换序（该卷 A→[ABCD]、B→[ABCD]、C→[ABCD]）",
                          "未给出该卷与原卷的字母映射：\n%s" % fm)
-        self.assertIn("答案 C→B", fm, "答案变化未写明")
+        self.assertIn("答案 C→A（正确项同为「丙项表述」，仅随选项序变）", fm,
+                      "换序导致的答案字母变化须判等价换位并引正确项原文：\n%s" % fm)
+        self.assertNotIn("答案冲突", fm, "等价换位被误判为冲突：\n%s" % fm)
+
+    def test_答案冲突被阻断(self):
+        """题面全同、答案字母不同（选择题）＝选择题里几乎只能是录入错误，须阻断。
+
+        旧实现只写一条「答案 C→A」备注就落地，`diff_heavy` 也判为不重（差异仅 1 条）。
+        """
+        theme, alias = self._pair(a_ans="A")      # 主题 C=丙项，别名改成 A=甲项
+        r = self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                         expect=1)
+        self.assertIn("答案冲突", r.stdout)
+        self.assertIn("丙项表述", r.stdout, "冲突未给出正确项原文：\n%s" % r.stdout)
+        self.assertIn("allow-ans-conflict", (r.stderr or "") + r.stdout)
+        self.assertTrue(alias.exists(), "被拒后别名文件不得被归档")
+        self.assertNotIn("2026测试月考卷-03", theme.read_text(encoding="utf-8").split("---")[1],
+                         "被拒后主题 frontmatter 不得改动")
+
+    def test_答案冲突放行后备注与日志留痕(self):
+        theme, alias = self._pair(a_ans="A")
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", "--allow-ans-conflict", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("⚠答案冲突 C→A", fm, "放行后备注未标记冲突：\n%s" % fm)
+        self.assertIn("丙项表述", fm)
+        logs = list((self.vault / ".dedupe").glob("*.json"))
+        self.assertEqual(len(logs), 1)
+        data = json.loads(logs[0].read_text(encoding="utf-8"))
+        conflicts = data["entries"][0]["ans_conflicts"]
+        self.assertTrue(conflicts, "日志未记录答案冲突")
+        self.assertEqual(conflicts[0]["alias_answer"], "A")
+        self.assertEqual(conflicts[0]["theme_option_text"], "丙项表述")
+
+    def test_多选答案写法差异不算冲突(self):
+        """`AC` vs `C、A` 是同一答案：不得判冲突、不得阻断、备注须写「写法不同」。"""
+        theme, alias = self._pair(t_ans="AC", a_ans="C、A")
+        self.run_cli("dedupe_questions.py", "--merge", str(theme), "--with", str(alias),
+                     "--apply", expect=0)
+        fm = theme.read_text(encoding="utf-8").split("---")[1]
+        self.assertIn("同一答案，写法不同", fm)
+        self.assertNotIn("答案冲突", fm)
+
+    def test_单字母答案差异不被要点切分吞掉(self):
+        """选择题缺「选项」字段时会落到要点分支：旧实现 `<6 字` 过滤把单字母整条丢掉。"""
+        import dedupe_questions as dq
+        add, drop = dq._ans_delta("B", "C")
+        self.assertEqual((add, drop), (["C"], ["B"]),
+                         "单字母答案差异被要点切分过滤掉了")
 
     def test_题干改写给差异片段(self):
         base = "司母戊鼎是迄今世界上出土的最重的青铜器，它主要反映了（　　）"

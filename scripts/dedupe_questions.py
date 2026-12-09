@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""dedupe_questions.py — 题库查重与「一题多卷」合并（v1.3.0）。
+"""dedupe_questions.py — 题库查重与「一题多卷」合并（v1.4.0）。
 
 判定流水线（规范见 references/fields.md「一题多卷与去重」）：
   L1  精确指纹     正文归一化后哈希（去图片引用/分值括注/题号/标点/空白）
@@ -21,6 +21,11 @@
 合并规则（用户 2026-09-13 裁定）：
   · 主题 = 权威序最高者：中/高考真题 > 中/高考模拟 > 阶段测试；同级按**年份最早**者
   · **权威序倒挂 = 错误合并，脚本硬阻断**（2026-10-22 定；`--allow-inferior` 才放行）
+  · **答案差异分三档，只记不判是不够的**（2026-12-09 定）：选项换序导致的字母变化判
+    「等价换位」（合并无损），写法差异（`BC` vs `C、B`）判同一答案，正确项**内容**不同判
+    **实质冲突** → 写盘前硬阻断，`--allow-ans-conflict` 才放行。理由：选择题题面全同而
+    答案不同，几乎只能是录入错误或题干被改成「正确／不正确」未同步选项，静默合并会把
+    错的那个答案连同线索一起埋掉。
   · 主题 id 列表追加别名 id（幂等）；来源**成对追加**（卷名, 类型）
   · 册别/单元/课/小节/知识点/核心素养/素养层次水平/关键能力 取并集（主题在前）
   · 年份/考区/难度/分值 保留主题值，差异写入 YAML「解析」备注（正文保持纯净，学生卷安全）
@@ -175,6 +180,51 @@ def iter_questions(only_vol: str = None) -> list:
     return items
 
 
+# ---- 答案关系判定（2026-12-09）----
+# 答案不能只比字符串：选择题选项一换序，正确项字母必然跟着变，这类「等价换位」合并无损；
+# 而「题面全同、答案字母不同」在选择题里几乎只能是录入错误、或题干被改成「正确／不正确」
+# 而未同步选项——那是真冲突，须拦一手（详见 references/fields.md「同题判定边界」）。
+_LETTERS_RE = re.compile(r"[A-Fa-f]")
+
+
+def _ans_letters(s: str) -> list:
+    """答案中的选项字母（去重排序大写）；纯文字答案返回 []。"""
+    return sorted({c.upper() for c in _LETTERS_RE.findall(s or "")})
+
+
+def ans_relation(theme: dict, alias: dict) -> dict:
+    """判定主卷与别名卷**答案**的关系，供备注分档与合并阻断共用。
+
+    kind：
+      same       两侧答案完全相同
+      writing    同一答案、仅写法不同（`BC` vs `C、B`、`B` vs `B．乙项`）
+      equivalent 正确项内容相同、字母随选项序变（选项换序所致）——合并无损
+      conflict   正确项内容不同——真冲突，须回原卷裁定
+      unknown    答案字母在选项里定位不到原文，无法比对
+      text       文字型答案（非选择题要点），交 diff_note 的要点比对处理
+
+    返回 dict 另含 t/a（两侧答案原文）、t_text/a_text（正确项原文，供引证）。
+    """
+    tfm, afm = theme.get("fm") or {}, alias.get("fm") or {}
+    ta, aa = str(tfm.get("答案") or "").strip(), str(afm.get("答案") or "").strip()
+    out = {"t": ta or "—", "a": aa or "—", "t_text": "", "a_text": ""}
+    if ta == aa:
+        return {**out, "kind": "same"}
+    lt, la = _ans_letters(ta), _ans_letters(aa)
+    if not lt or not la:
+        return {**out, "kind": "text"}
+    to, ao = _opts_map(theme.get("opts") or []), _opts_map(alias.get("opts") or [])
+    out["t_text"] = "、".join(str(to.get(k, "")).strip() for k in lt)
+    out["a_text"] = "、".join(str(ao.get(k, "")).strip() for k in la)
+    if set(lt) == set(la):
+        return {**out, "kind": "writing"}
+    if not all(k in to for k in lt) or not all(k in ao for k in la):
+        return {**out, "kind": "unknown"}
+    if [_flat(to[k]) for k in lt] == [_flat(ao[k]) for k in la]:
+        return {**out, "kind": "equivalent"}
+    return {**out, "kind": "conflict"}
+
+
 def diff_note(theme: dict, alias: dict) -> str:
     """生成主题 vs 别名 的**精确**差异描述（供写入主题「解析」备注）。
 
@@ -216,11 +266,22 @@ def diff_note(theme: dict, alias: dict) -> str:
             else:
                 for k, t1, a1 in changed:
                     segs.append(f"选项{k}「{_clip(t1)}」→「{_clip(a1)}」")
-        # —— 答案字母（字母同而正确项表述变也要说）——
-        if ta != aa:
-            segs.append(f"答案 {ta or '—'}→{aa or '—'}")
+        # —— 答案（分档：等价换位／写法差异／实质冲突，均引原文）——
+        rel = ans_relation(t, a)
+        if rel["kind"] == "equivalent":
+            segs.append(f"答案 {rel['t']}→{rel['a']}"
+                        f"（正确项同为「{_clip(rel['t_text'])}」，仅随选项序变）")
+        elif rel["kind"] == "conflict":
+            segs.append(f"⚠答案冲突 {rel['t']}→{rel['a']}"
+                        f"（该项「{_clip(rel['t_text'])}」→「{_clip(rel['a_text'])}」）")
+        elif rel["kind"] == "unknown":
+            segs.append(f"答案 {rel['t']}→{rel['a']}（该项原文无法比对，待核）")
+        elif rel["kind"] == "writing" and ta != aa:
+            segs.append(f"答案 {rel['t']}→{rel['a']}（同一答案，写法不同）")
+        elif rel["kind"] == "text":
+            segs.append(f"答案 {rel['t']}→{rel['a']}（该项原文无法比对，待核）")
         elif ta and ta in to and _flat(to.get(ta, "")) != _flat(ao.get(ta, "")):
-            segs.append(f"答案同 {ta}，但该项表述不同")
+            segs.append(f"答案同 {ta}，但该项「{_clip(to[ta])}」→「{_clip(ao[ta])}」")
         # —— 题干（选择题必须有这一项，否则「只改题干」会被漏报）——
         d = _delta(t.get("stem") or "", a.get("stem") or "")
         if d:
@@ -377,7 +438,14 @@ def _table_count(body: str) -> int:
 
 
 def _ans_delta(a: str, b: str) -> tuple:
-    """答案要点增删：滤掉评分说明与栏目标签后按句切分。"""
+    """答案要点增删：滤掉评分说明与栏目标签后按句切分。
+
+    纯字母答案（选择题缺「选项」字段时会落到这里）改按字母集合比对：句子切分带
+    `<6 字` 过滤，单字母会被整个丢掉，答案冲突就此静默消失（2026-12-09 实测）。
+    """
+    la, lb = _ans_letters(a), _ans_letters(b)
+    if la and lb and not re.sub(r"[A-Fa-f\s、,，/.．]+", "", (a or "") + (b or "")):
+        return [x for x in lb if x not in la], [x for x in la if x not in lb]
     clean = lambda s: re.sub(r"[（(][^）)]*(得\d+分|言之成理|其他答案|答出其中|任答|符合题意|评分|言之有理)[^）)]*[）)]",
                              "", s or "")
     label = re.compile(r"^(【[^】]{1,6}】|评分标准|评分细则|参考答案|参考范文|范文|示例|例答|等级建议|答题要点)\s*[:：]?\s*")
@@ -395,9 +463,12 @@ def diff_heavy(note: str) -> bool:
 
     备注写清之后，差异本身会暴露出「当初可能不该合并」的题（实测有材料整段改写、
     三小问设问全改的条目）。脚本不代判，只在合并预览里点名。
+
+    2026-12-09 增：**答案实质冲突就算一条也要点名**——选择题里这几乎只能是录入错误
+    或题干被改成「正确／不正确」而未同步选项，与差异条数无关。
     """
     n = note.count("；") + 1
-    return n >= 5 or ("多处改写" in note and n >= 3)
+    return "答案冲突" in note or n >= 5 or ("多处改写" in note and n >= 3)
 
 
 def diff_brief(theme: dict, alias: dict) -> str:
@@ -410,7 +481,13 @@ def diff_brief(theme: dict, alias: dict) -> str:
         notes.append(f"难度 {t.get('难度')}→{a.get('难度')}")
     ta, aa = str(t.get("答案") or "").strip(), str(a.get("答案") or "").strip()
     if ta != aa:
-        notes.append(f"答案 {ta}→{aa}")
+        rel = ans_relation(theme, alias)
+        if rel["kind"] == "conflict":
+            notes.append(f"⚠答案冲突 {rel['t']}→{rel['a']}")
+        elif rel["kind"] == "equivalent":
+            notes.append(f"答案等价换位 {rel['t']}→{rel['a']}")
+        else:
+            notes.append(f"答案 {rel['t']}→{rel['a']}")
     t_opts = sorted(norm_for_dedupe(o) for o in theme.get("opts") or [])
     a_opts = sorted(norm_for_dedupe(o) for o in alias.get("opts") or [])
     if theme["fp_full"] != alias["fp_full"]:
@@ -983,6 +1060,7 @@ def cmd_merge(args) -> None:
     idempotent = 0           # 别名 id 已在主题、本次只做归档清理的条数
     inverted = []            # 权威序倒挂：别名比主题更权威（硬阻断，除非 --allow-inferior）
     heavy = []               # 差异过大、建议复核「是否同题」的别名 id
+    ans_conflict = []        # 答案实质冲突：正确项内容不同（硬阻断，除非 --allow-ans-conflict）
     for ap in alias_paths:
         a_fm_raw, a_fm, a_body = load_md(ap)
         a_ids = [str(x) for x in as_list(a_fm.get("id"))]
@@ -1010,7 +1088,11 @@ def cmd_merge(args) -> None:
                 add = [x for x in av if x not in tv]
                 if add:
                     union_new[f] = tv + add
-            note = diff_note(sig_of(theme_fm, theme_body), sig_of(a_fm, a_body))
+            t_sig, a_sig = sig_of(theme_fm, theme_body), sig_of(a_fm, a_body)
+            note = diff_note(t_sig, a_sig)
+            rel = ans_relation(t_sig, a_sig)
+            if rel["kind"] == "conflict" and (t_sig["opts"] or a_sig["opts"]):
+                ans_conflict.append((a_primary, rel))
             # 图片：从别名正文取引用 → 复制到主题 images/ 并重命名（幂等时不重复取图）
             local_refs = []
             for name in IMG_RE.findall(a_body):
@@ -1051,6 +1133,21 @@ def cmd_merge(args) -> None:
             sys.exit("[失败] 已拒绝执行：合并方向与权威序相反。"
                      "确属特例请加 --allow-inferior 放行")
         print("[放行] 已按 --allow-inferior 继续；本次倒挂将写入日志")
+
+    # 答案实质冲突 → 写盘前硬阻断（与权威序倒挂同理：dry-run 也拒绝，
+    # 避免「预览通过」的错觉；2026-12-09 立）
+    if ans_conflict:
+        print("\n[答案冲突] 以下别名卷的正确答案与主题卷不同（按正确项原文比对）：")
+        for aid, r in ans_conflict:
+            print(f"  · 别名 {aid}：答案 {r['t']}→{r['a']}，"
+                  f"正确项「{r['t_text']}」→「{r['a_text']}」")
+        print("\n[正确做法] 回两卷原卷核对官方答案，以官方为准。"
+              "选择题题面全同而答案不同，多数是录入错误、或题干被改成"
+              "「正确／不正确」而未同步选项。")
+        if not args.allow_ans_conflict:
+            sys.exit("[失败] 已拒绝执行：选择题答案存在实质冲突且未裁定。"
+                     "核对后确认只保留主题卷答案，请加 --allow-ans-conflict 放行")
+        print("[放行] 已按 --allow-ans-conflict 继续；本次冲突照实写入备注与日志")
 
     # 主题新 frontmatter
     if not entries:
@@ -1219,7 +1316,13 @@ def cmd_merge(args) -> None:
                                "body_appended_refs": img_refs, "aliases": entries,
                                "authority_inverted": [
                                    {"alias_id": aid, "alias_key": list(ak), "theme_key": list(tk)}
-                                   for _, aid, ak, tk in inverted]})
+                                   for _, aid, ak, tk in inverted],
+                               "ans_conflicts": [
+                                   {"alias_id": aid, "theme_answer": r["t"],
+                                    "alias_answer": r["a"],
+                                    "theme_option_text": r["t_text"],
+                                    "alias_option_text": r["a_text"]}
+                                   for aid, r in ans_conflict]})
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\n[日志] {log_path}（--rollback 可回滚）")
@@ -1373,6 +1476,8 @@ def main():
     ap.add_argument("--全部", action="store_true", help="配合 --regen-notes：重算全部备注行")
     ap.add_argument("--allow-inferior", action="store_true",
                     help="放行权威序倒挂的合并（默认拒绝）")
+    ap.add_argument("--allow-ans-conflict", action="store_true",
+                    help="放行选择题答案实质冲突的合并（默认拒绝；须已回原卷核对）")
     ap.add_argument("--apply", action="store_true", help="真正写盘（默认 dry-run）")
     ap.add_argument("--out", help="查重清单输出路径（md）")
     ap.add_argument("--json", action="store_true", help="JSON 输出")
