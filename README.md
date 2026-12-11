@@ -149,7 +149,9 @@ python scan_questions.py --卷 <卷名>               # ③ 输出「✓ 无问�
 ### 3. 组卷
 
 ```bash
-python scan_questions.py --dump                      # 全量题目元数据（按条件过滤候选）
+python scan_questions.py --dump --课 鸦片战争 --题型 材料解析题,论述题   # 按条件检索（不导全库）
+python scan_questions.py --dump --课 鸦片战争 --全文 > 候选.json          # 带正文/答案，落盘后筛
+python scan_questions.py --dump                      # 不带条件＝全量 11 字段元数据
 # 组卷：写一份「组卷清单」（有序题目引用，可跨卷），一条命令出卷
 # 命令全表（体检/均衡选项/学生/组卷说明/答题卡/分区组卷）见 workflow/02-compose.md §3
 python export_student_paper.py --清单 组卷清单.yaml --体检

@@ -173,36 +173,139 @@ def area_similar_hits(area_counter: Counter):
     return hits
 
 
-def dump(roots, only_vol: str = None):
-    """输出全量题目元数据（JSON 数组），供命令行检索/过滤（对应 SKILL.md 流程二）。
+# ── --dump 的按条件检索（v1.6.0）────────────────────────────────────────────
+# 组卷检索不必再「导全库、本地过滤」：过滤下沉到脚本，**默认无参＝原全量行为**（下游零破坏）。
+# 语义：定位类（--课/--单元）取**并集**（任一命中即留，命中位置受 --口径 控制）；
+#       属性类（--册别/--题型/--难度/--年份/--来源/--考区）取**交集**（各自都要命中，项内逗号＝任一）。
+DUMP_FILTERS = (
+    ("lessons", "课"), ("units", "单元"), ("books", "册别"), ("types", "题型"),
+    ("diff", "难度"), ("years", "年份"), ("sources", "来源"), ("areas", "考区"),
+)
+LOCATOR_FILTERS = ("lessons", "units")
+ATTR_FILTERS = ("books", "types", "diff", "years", "sources", "areas")
+FIELD_OF = dict(DUMP_FILTERS)
 
-    id 多值（一题多卷）时分列：`id` 原样、`题号`=首项（主卷 id）、`别名`=其余收录卷 id。
+
+def split_multi(s) -> list:
+    """逗号分隔参数 → 列表（兼容中文逗号，去空白、丢空项）。"""
+    return [x.strip() for x in str(s or "").replace("，", ",").split(",") if x.strip()]
+
+
+def hit_any(values, targets, scope: str = "全涉") -> bool:
+    """字段值列表是否命中目标组（子串匹配）。
+
+    scope 与 `scan_lesson.py` 同口径：主考＝字段**首项**命中；兼涉＝第 2 项起命中；全涉＝任一命中。
     """
+    if not values or not targets:
+        return False
+    vals = [str(v) for v in values]
+    hits = vals[:1] if scope == "主考" else (vals[1:] if scope == "兼涉" else vals)
+    return any(t in h for h in hits for t in targets)
+
+
+def match_filters(fm: dict, filters: dict, scope: str) -> bool:
+    """题目字段是否满足全部过滤条件（定位类并集、属性类交集）。"""
+    loc = [(k, FIELD_OF[k]) for k in LOCATOR_FILTERS if filters.get(k)]
+    if loc and not any(hit_any(as_list(fm.get(f)), filters[k], scope) for k, f in loc):
+        return False
+    for k in ATTR_FILTERS:
+        if filters.get(k) and not hit_any(as_list(fm.get(FIELD_OF[k])), filters[k]):
+            return False
+    return True
+
+
+def locator_of(fm: dict, filters: dict) -> str:
+    """本题相对检索目标的定位：主考（首项命中）／兼涉（第 2 项起命中）／''（未按课·单元筛）。"""
+    loc = [(k, FIELD_OF[k]) for k in LOCATOR_FILTERS if filters.get(k)]
+    if not loc:
+        return ""
+    return "主考" if any(hit_any(as_list(fm.get(f)), filters[k], "主考") for k, f in loc) else "兼涉"
+
+
+def full_record(fm: dict, body: str, rel, p, filters: dict) -> dict:
+    """`--全文` 的单题记录：字段集与 `scan_lesson.py` 的行对齐（另加 卷名/定位），正文不截断。"""
+    texts = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    return {
+        "id": (as_list(fm.get("id")) or [""])[0],
+        "文件": str(p),
+        "卷名": rel[1] if len(rel) > 1 else None,
+        "定位": locator_of(fm, filters),
+        "题型": (as_list(fm.get("题型")) or [""])[0],
+        "册别": as_list(fm.get("册别")),
+        "单元": as_list(fm.get("单元")),
+        "课": as_list(fm.get("课")),
+        "小节": as_list(fm.get("小节")),
+        "知识点": as_list(fm.get("知识点")),
+        "核心素养": as_list(fm.get("核心素养")),
+        "素养层次水平": as_list(fm.get("素养层次水平")),
+        "关键能力": as_list(fm.get("关键能力")),
+        "难度": (as_list(fm.get("难度")) or [""])[0],
+        "分值": (as_list(fm.get("分值")) or [""])[0],
+        "年份": (as_list(fm.get("年份")) or [""])[0],
+        "考区": (as_list(fm.get("考区")) or [""])[0],
+        "来源": as_list(fm.get("来源")),
+        "答案": str((as_list(fm.get("答案")) or [""])[0]),
+        "解析": str((as_list(fm.get("解析")) or [""])[0]),
+        "题干": "\n".join(texts),
+        "首行": texts[0][:200] if texts else "",
+    }
+
+
+def dump(roots, only_vol: str = None, filters: dict = None, scope: str = "全涉",
+         exclude_vols=None, full: bool = False, limit: int = 0):
+    """输出题目元数据（JSON 数组），供命令行检索（对应 SKILL.md 流程二）。
+
+    无过滤参数时＝全库全量（11 字段），与原行为一致；给了过滤条件则只输出命中题。
+    id 多值（一题多卷）时分列：`id` 原样、`题号`=首项（主卷 id）、`别名`=其余收录卷 id。
+    `full=True`（`--全文`）改出 22 字段的完整记录（含正文/答案/解析/关键能力），字段集与
+    `scan_lesson.py --json` 的行对齐，组卷候选清单可直接由它落成。
+    """
+    filters = filters or {}
+    exclude_vols = exclude_vols or []
     out = []
+    hit_limit = False
     for root in roots:
         for p in sorted(root.rglob("*.md")):
             if not is_question_file(p):
                 continue
             if only_vol and only_vol not in p.parts:
                 continue
-            fm, _, err = split_frontmatter(p.read_text(encoding="utf-8"))
+            if exclude_vols and any(v in part for part in p.parent.parts for v in exclude_vols):
+                continue
+            fm, body, err = split_frontmatter(p.read_text(encoding="utf-8"))
             if err:
                 # frontmatter 失效的文件元数据全空，留在 dump 里就是「字段全空」的幽灵条目
                 # （下游按此清单检索还会误以为题目真实存在），故剔除并报到 stderr
                 print(f"[跳过] YAML解析失败：{p}：{yaml_err_brief(err)}", file=sys.stderr)
                 continue
+            if filters and not match_filters(fm, filters, scope):
+                continue
             rel = p.relative_to(require_vault()).parts
-            ids = as_list(fm.get("id"))
-            out.append({
-                "id": fm.get("id"),
-                "题号": ids[0] if ids else None,
-                "别名": ids[1:],
-                "册别": fm.get("册别"), "课": fm.get("课"),
-                "题型": fm.get("题型"), "难度": fm.get("难度"),
-                "来源": fm.get("来源"), "年份": fm.get("年份"),
-                "卷名": rel[1] if len(rel) > 1 else None,
-                "文件": str(p),
-            })
+            if full:
+                out.append(full_record(fm, body, rel, p, filters))
+            else:
+                ids = as_list(fm.get("id"))
+                out.append({
+                    "id": fm.get("id"),
+                    "题号": ids[0] if ids else None,
+                    "别名": ids[1:],
+                    "册别": fm.get("册别"), "课": fm.get("课"),
+                    "题型": fm.get("题型"), "难度": fm.get("难度"),
+                    "来源": fm.get("来源"), "年份": fm.get("年份"),
+                    "卷名": rel[1] if len(rel) > 1 else None,
+                    "文件": str(p),
+                })
+            if limit and len(out) >= limit:
+                hit_limit = True
+                break
+        if hit_limit:
+            break
+    if filters or full or exclude_vols or only_vol:   # 有收窄条件时报命中量（stderr，不污染 stdout）
+        if hit_limit:
+            note = f"，已触 --上限 截断（实际命中 ≥ {len(out)} 题）"
+        else:
+            note = ""
+        print(f"[命中] {len(out)} 题（{'完整记录 22 字段' if full else '元数据 11 字段'}）{note}", file=sys.stderr)
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
@@ -393,11 +496,39 @@ def scan(roots, only_vol: str = None):
 
 def main():
     bootstrap()
-    ap = argparse.ArgumentParser(description="历史题库健康检查")
-    ap.add_argument("--卷", help="只看指定卷")
+    ap = argparse.ArgumentParser(description="历史题库健康检查 / 按条件检索（--dump）")
+    ap.add_argument("--卷", help="只看指定卷（体检与 --dump 通用）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
-    ap.add_argument("--dump", action="store_true", help="输出全量题目元数据（JSON 数组）")
+    ap.add_argument("--dump", action="store_true", help="输出题目元数据（JSON 数组）；不带过滤参数即全量")
+    # ── --dump 专用过滤（v1.6.0）：组卷检索无需再导全库 ──────────────────
+    ap.add_argument("--课", dest="lessons", help="[--dump] 课名子串，逗号分隔多课（专题聚合）")
+    ap.add_argument("--单元", dest="units", help="[--dump] 单元名子串，逗号分隔")
+    ap.add_argument("--册别", dest="books", help="[--dump] 册别（如 9上），逗号分隔")
+    ap.add_argument("--题型", dest="types",
+                    help="[--dump] 题型，逗号分隔（只要非选择题＝材料解析题,论述题,综合探究题）")
+    ap.add_argument("--难度", dest="diff", help="[--dump] 难度，逗号分隔")
+    ap.add_argument("--年份", dest="years", help="[--dump] 年份，逗号分隔")
+    ap.add_argument("--来源", dest="sources", help="[--dump] 来源，逗号分隔")
+    ap.add_argument("--考区", dest="areas", help="[--dump] 考区，逗号分隔")
+    ap.add_argument("--排除卷", dest="exclude_vols", help="[--dump] 卷名子串，逗号分隔；命中即剔除")
+    ap.add_argument("--口径", dest="scope", default="全涉", choices=["主考", "兼涉", "全涉"],
+                    help="[--dump] --课/--单元 的命中位置口径（默认 全涉）")
+    ap.add_argument("--全文", dest="full", action="store_true",
+                    help="[--dump] 出完整记录（正文/答案/解析等 22 字段），须与过滤条件同用")
+    ap.add_argument("--上限", dest="limit", type=int, default=0, help="[--dump] 最多输出 N 条（0＝不限）")
     args = ap.parse_args()
+
+    filters = {k: split_multi(getattr(args, k)) for k, _ in DUMP_FILTERS}
+    filters = {k: v for k, v in filters.items() if v}
+    exclude_vols = split_multi(args.exclude_vols)
+
+    # 过滤参数只对 --dump 生效：静默忽略会让「以为体检/取题被筛过」的误判无从察觉，故直接报错
+    if not args.dump and (filters or exclude_vols or args.full or args.limit or args.scope != "全涉"):
+        ap.error("--课/--单元/--册别/--题型/--难度/--年份/--来源/--考区/--排除卷/--口径/--全文/--上限 "
+                 "只作用于 --dump；体检模式请用 --卷")
+    # 无条件 --全文 等于把全库正文导出（本机实测 7000+ 题、数十 MB），必须与收窄条件同用
+    if args.dump and args.full and not (filters or args.卷 or exclude_vols):
+        ap.error("--全文 须与过滤条件同用（如 --课/--单元/--题型/--卷），否则等价于导出全库正文")
 
     roots = stage_roots()
     if not roots:
@@ -405,7 +536,7 @@ def main():
         sys.exit(1)
 
     if args.dump:
-        dump(roots, args.卷)
+        dump(roots, args.卷, filters, args.scope, exclude_vols, args.full, args.limit)
         return
 
     (total, stats, problems, old_ks_count, merged, locator_hits, pair_hits, area_hits,

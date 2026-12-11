@@ -664,6 +664,89 @@ class TestEndToEnd(TempVaultMixin, unittest.TestCase):
         self.assertIn("题目总数：1", r2.stdout.replace(" ", ""), "坏文件不应计入题目总数")
 
 
+class TestDump条件检索(TempVaultMixin, unittest.TestCase):
+    """`--dump` 的过滤参数（v1.56.0）：组卷检索不再导全库。
+
+    契约三条：① 无过滤参数＝原全量行为（11 字段）；② 定位类（--课/--单元）并集、受 --口径 控制；
+    ③ 属性类（--题型 等）交集；`--全文` 出 22 字段且须与过滤条件同用。
+    """
+
+    def _dump(self, *args):
+        r = self.run_cli("scan_questions.py", "--dump", *args)
+        self.assertEqual(r.returncode, 0, "stderr：%s" % r.stderr)
+        return json.loads(r.stdout)
+
+    def _three(self):
+        """A＝第4课（首项）；B＝第4课在次项（兼涉）；C＝不涉第4课。"""
+        self.make_question("01", 课=["第4课 夏商西周王朝的更替"], 题型="选择题")
+        self.make_question("02", 课=["第5课 动荡变化中的春秋时期", "第4课 夏商西周王朝的更替"],
+                           题型="材料解析题")
+        self.make_question("03", 课=["第2课 原始农业与史前社会"], 题型="材料解析题")
+
+    def test_无过滤参数_仍出全量且字段不变(self):
+        self._three()
+        rows = self._dump()
+        self.assertEqual(len(rows), 3, "无参 dump 应仍是全量")
+        self.assertEqual(list(rows[0]), ["id", "题号", "别名", "册别", "课", "题型", "难度",
+                                         "来源", "年份", "卷名", "文件"],
+                         "默认字段契约被改动，下游会断")
+
+    def test_课_默认全涉含兼涉(self):
+        self._three()
+        self.assertEqual(len(self._dump("--课", "第4课")), 2)
+
+    def test_口径_主考只留首项命中(self):
+        self._three()
+        rows = self._dump("--课", "第4课", "--口径", "主考")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["题号"], "2026测试卷-01")
+
+    def test_口径_兼涉只留非首项命中(self):
+        self._three()
+        rows = self._dump("--课", "第4课", "--口径", "兼涉")
+        self.assertEqual([r["题号"] for r in rows], ["2026测试卷-02"])
+
+    def test_属性过滤取交集(self):
+        self._three()
+        self.assertEqual(len(self._dump("--课", "第4课", "--题型", "材料解析题")), 1)
+        self.assertEqual(len(self._dump("--单元", "第2单元", "--题型", "选择题")), 1)
+
+    def test_课与单元取并集(self):
+        self._three()
+        rows = self._dump("--课", "第5课", "--单元", "第2单元")
+        self.assertEqual(len(rows), 3, "课/单元应取并集，不是交集")
+
+    def test_全文_出完整字段且正文完整(self):
+        self._three()
+        rows = self._dump("--课", "第4课", "--全文")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows[0]), 22, "全文记录字段数应为 22（与 scan_lesson 行对齐＋卷名）")
+        by_id = {r["id"]: r for r in rows}          # 输出按路径排序，不能假定 A 在前
+        a, b = by_id["2026测试卷-01"], by_id["2026测试卷-02"]
+        self.assertIn("司母戊鼎", a["题干"], "题干须完整，不得只剩首行")
+        self.assertIn("测试用解析", a["解析"])
+        self.assertEqual(a["定位"], "主考", "首项命中应标主考")
+        self.assertEqual(b["定位"], "兼涉", "次项命中应标兼涉")
+
+    def test_上限_截断输出(self):
+        self._three()
+        self.assertEqual(len(self._dump("--课", "第4课", "--上限", "1")), 1)
+
+    def test_排除卷_命中即剔除(self):
+        self._three()
+        self.assertEqual(len(self._dump("--排除卷", "2026测试卷")), 0)
+
+    def test_全文无条件_报错(self):
+        """无条件 --全文 等于导出全库正文，须在参数层拒绝。"""
+        r = self.run_cli("scan_questions.py", "--dump", "--全文", expect=2)
+        self.assertIn("--全文 须与过滤条件同用", r.stderr)
+
+    def test_过滤参数漏掉dump_报错(self):
+        """不带 --dump 时过滤参数无对象，静默忽略会让人误以为体检被筛过。"""
+        r = self.run_cli("scan_questions.py", "--课", "第4课", expect=2)
+        self.assertIn("只作用于 --dump", r.stderr)
+
+
 class TestDedupe合并备注(TempVaultMixin, unittest.TestCase):
     """合并备注必须写明「具体改了什么」（2026-12-06 用户裁定，范式见 2024安徽高考-14）。
 
